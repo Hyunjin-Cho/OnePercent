@@ -1,6 +1,11 @@
 # Changelog
 
-> **기준일:** 2026-11-24 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+> **기준일:** 2026-12-12 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+
+## Unreleased — 2026-12-12
+
+- After relaunch fails or quitting is cancelled, the next install compares both version and build with the copy already installed (`OnePercentUpdater.performInstall`).
+- Startup cleanup skips active downloads and staging directories even after ten minutes (`UpdateReplacement.removeLeftovers`).
 
 ## 0.2.1 — 2026-11-24
 

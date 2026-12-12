@@ -902,6 +902,61 @@ import Testing
         #expect(updater.suspend(), "nothing is running any more")
     }
 
+    @Test func nextInstallChecksTheBuildAlreadyOnDisk() async throws {
+        for build in ["5", "10", "11"] {
+            NetworkStub.reset()
+            let first = try makeRelease("first", build: "10")
+            defer { try? FileManager.default.removeItem(at: first.root) }
+            let second = try makeRelease("second", version: "1.2", build: build)
+            defer { try? FileManager.default.removeItem(at: second.root) }
+            let h = harness(first)
+            h.relaunchError = OnePercentError.relaunchFailed("test")
+            let updater = h.make()
+            serve(first)
+            await updater.checkNow()
+            await updater.installAvailableUpdate()
+            try #require(updater.installedThisRun == "1.1")
+            serve(second, tag: "1.2")
+            await updater.checkNow()
+            await updater.installAvailableUpdate()
+
+            let accepted = build == "11"
+            let info = NSDictionary(contentsOf: first.installed.appendingPathComponent("Contents/Info.plist"))
+            #expect(info?["CFBundleVersion"] as? String == (accepted ? "11" : "10"))
+            #expect(updater.installedThisRun == (accepted ? "1.2" : "1.1"))
+            #expect(updater.lastError == (accepted ? .relaunchFailed("test") : .verificationFailed([.buildNotHigher])))
+            #expect(h.gate.operation == nil && leftovers(first).isEmpty)
+        }
+    }
+
+    @Test func launchCleanupSkipsAnOldDownloadInProgress() async throws {
+        NetworkStub.reset()
+        let release = try makeRelease("long-download")
+        defer { try? FileManager.default.removeItem(at: release.root) }
+        let h = harness(release)
+        let updater = h.make()
+        serve(release, asset: .init(body: release.zip, chunkSize: 64, holdAfterChunks: 1))
+        await updater.checkNow()
+        let install = Task { await updater.installAvailableUpdate() }
+        defer { NetworkStub.release() }
+        await waitUntil { NetworkStub.isHolding }
+        let fm = FileManager.default
+        let work = try #require(try fm.contentsOfDirectory(at: h.temporary, includingPropertiesForKeys: nil).first)
+        try #require(fm.fileExists(atPath: work.appendingPathComponent("update.zip").path))
+        let abandoned = h.temporary.appendingPathComponent(updater.workPrefix + UUID().uuidString)
+        try fm.createDirectory(at: abandoned, withIntermediateDirectories: false)
+        for dir in [work, abandoned] {
+            try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-660)], ofItemAtPath: dir.path)
+        }
+        let removed = UpdateReplacement.removeLeftovers(installedApp: release.installed, workPrefix: updater.workPrefix,
+                                                        temporaryDirectory: h.temporary)
+        NetworkStub.release()
+        await install.value
+        #expect(removed == 1 && !fm.fileExists(atPath: abandoned.path))
+        #expect(updater.lastError == nil && Fixture.marker(release.installed) == "new")
+        #expect(leftovers(release).isEmpty)
+    }
+
     /// P3-10: stopping right after starting cancels the delayed first check.
     @Test func stoppingCancelsTheFirstCheck() async throws {
         NetworkStub.reset()
@@ -923,7 +978,11 @@ import Testing
         var config = Fixture.configuration()
         #expect(Harness().make(config).repository == "owner/TestApp")
         config.testRepository = "owner/TestAppStaging"
+        #if DEBUG
         #expect(Harness().make(config).repository == "owner/TestAppStaging", "debug build of the package")
+        #else
+        #expect(Harness().make(config).repository == "owner/TestApp", "release builds ignore the test repository")
+        #endif
         config.testRepository = "bad/../repo"
         #expect(!config.problems.isEmpty)
         let h = Harness()

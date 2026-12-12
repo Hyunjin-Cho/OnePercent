@@ -350,10 +350,11 @@ import Testing
                                                                                                                 version: "1.1", build: "2")),
                                                 requirement: "unused") { _, _ in
             removedDuringSwap = UpdateReplacement.removeLeftovers(installedApp: installed, workPrefix: "OnePercent-none-",
-                                                                  temporaryDirectory: root.appendingPathComponent("extract"))
+                                                                  temporaryDirectory: root.appendingPathComponent("extract"),
+                                                                  now: Date().addingTimeInterval(660))
             return true
         }
-        #expect(removedDuringSwap == 0, "the staging folder of the swap in progress is younger than ten minutes")
+        #expect(removedDuringSwap == 0, "an active swap survives even past the ten-minute cutoff")
         #expect(Fixture.marker(installed) == "new")
         #expect((try fm.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path)) == ["TestApp.app"], "no staging left")
     }

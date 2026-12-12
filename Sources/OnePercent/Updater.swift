@@ -58,7 +58,9 @@ public final class OnePercentUpdater {
     /// Set by ``noteLaunch()`` when this launch is the first one after an update: the new version.
     public private(set) var justUpdatedTo: String?
     /// Set when this run already put a new version in place but did not reopen (it is installed; the running copy is old).
-    public private(set) var installedThisRun: String?
+    public var installedThisRun: String? { installedRelease?.version }
+    // Keep the public version (including a possible hotfix suffix) and its verified build together.
+    private var installedRelease: (version: String, build: String)?
 
     public let configuration: OnePercentConfiguration
 
@@ -163,7 +165,7 @@ public final class OnePercentUpdater {
     var workPrefix: String { "OnePercent-\(configuration.bundleIdentifier)-" }
 
     /// Removes what an interrupted update left behind — the hidden staging copy next to the app and the work folders in
-    /// the temporary directory. Only this app's items (by name, ending in a UUID), owned by this user, never links.
+    /// the temporary directory. Skips locked work directories. Only this user's items for this app (by name, ending in a UUID), never links.
     /// ``noteLaunch()`` already does this at launch for items older than ten minutes; call this from your app's own
     /// "remove the app" feature with `olderThan: 0`. Returns how many items were removed.
     /// 2026-11-20: PomoLight 의 삭제 기능이 앱을 휴지통으로 옮길 때 옆에 남은 숨은 사본까지 치우려고 공개했다.
@@ -495,10 +497,12 @@ public final class OnePercentUpdater {
             return
         }
         let workDir = environment.temporaryDirectory.appendingPathComponent(workPrefix + UUID().uuidString, isDirectory: true)
-        defer { try? fm.removeItem(at: workDir) }
-        var placed = false
+        var placedBuild: String?
         do {
             try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: workDir) }
+            let workLock = try UpdateReplacement.lockDirectory(workDir)
+            defer { try? workLock.close() }
             lastReportedFraction = -1
             phase = .downloading(fraction: nil)
             let zip = workDir.appendingPathComponent("update.zip")
@@ -507,7 +511,8 @@ public final class OnePercentUpdater {
 
             phase = .verifying
             var input = UpdateVerifier.Input(zip: zip, workDir: workDir, configuration: configuration,
-                                             currentVersion: currentVersion, currentBuild: environment.currentBuild(),
+                                             currentVersion: effectiveInstalledVersion,
+                                             currentBuild: installedRelease?.build ?? environment.currentBuild(),
                                              releaseVersion: update.version)
             input.system = environment.system
             let checks = environment.checks
@@ -541,7 +546,7 @@ public final class OnePercentUpdater {
                     onePercentLog.notice("administrator replacement: \(notice, privacy: .private)")
                 }
             }
-            placed = true
+            placedBuild = verified.identity.build
             onePercentLog.notice("update \(update.tag, privacy: .public) installed — reopening")
             // 재실행은 앱을 끝내므로 defer 가 돌지 않는다. 먼저 지운다(2026-11-07 하늘키보드 #176 F-7).
             try? fm.removeItem(at: workDir)
@@ -549,10 +554,10 @@ public final class OnePercentUpdater {
             try await environment.relaunch(target)
         } catch {
             let described = Self.describe(error)
-            if placed {
+            if let placedBuild {
                 // 2026-11-20 (리뷰 P2-5): 새 앱은 이미 제자리에 있다(다시 열지 못했거나, 앱이 종료를 거부했다).
                 // 같은 버전을 또 설치하라고 권하지 않도록 이 실행에서 설치한 버전을 기억한다.
-                installedThisRun = update.version
+                installedRelease = (update.version, placedBuild)
                 phase = .idle
             } else if let record = IncompatibleRecord(error: described, system: environment.system) {
                 // 2026-11-24 (#33): 이 Mac 에서 열리지 않는 버전 — 설치 버튼을 거두고, 다음 확인들이 다시 권하지 않게 기억한다.

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Swapping the installed app for the verified one — never deleting the old app first.
 ///
@@ -29,6 +30,20 @@ enum UpdateReplacement {
                                               currentUID: getuid(), parentWritable: parentWritable)
     }
 
+    /// Directory mtime does not advance while writing an existing ZIP. Hold a kernel lock
+    /// across the whole operation so another launch can distinguish active work from a crash.
+    static func lockDirectory(_ directory: URL) throws -> FileHandle {
+        let fd = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let error = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            try? handle.close()
+            throw error
+        }
+        return handle
+    }
+
     /// User-owned install: copy to a staging folder on the same volume → re-check the copy → swap with `replaceItemAt`.
     /// If copying or the re-check fails, the installed app is untouched.
     /// 2026-11-13 (하늘키보드 #226 F-9): 임시 폴더의 사본은 검증과 복사 사이에 같은 사용자 권한의 코드가 바꿀 수 있다.
@@ -42,12 +57,16 @@ enum UpdateReplacement {
         let fm = FileManager.default
         let staging = destination.deletingLastPathComponent()
             .appendingPathComponent(stagingPrefix(for: destination) + UUID().uuidString)
-        defer { try? fm.removeItem(at: staging) }
         let copy = staging.appendingPathComponent(stagedCopyName(for: destination))
-        do {
-            try fm.createDirectory(at: staging, withIntermediateDirectories: false)
-            try fm.copyItem(at: verified.app, to: copy)
-        } catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
+        do { try fm.createDirectory(at: staging, withIntermediateDirectories: false) }
+        catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
+        defer { try? fm.removeItem(at: staging) }
+        let stagingLock: FileHandle
+        do { stagingLock = try lockDirectory(staging) }
+        catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
+        defer { try? stagingLock.close() }
+        do { try fm.copyItem(at: verified.app, to: copy) }
+        catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
         let intact = verifyCopy?(copy, verified.identity) ?? isIntactCopy(at: copy, identity: verified.identity, requirement: requirement)
         guard intact else { throw OnePercentError.verificationFailed([.copyChanged]) }
         do { _ = try fm.replaceItemAt(destination, withItemAt: copy) } catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
@@ -88,6 +107,19 @@ enum UpdateReplacement {
                 guard lstat(url.path, &info) == 0, info.st_uid == getuid(),
                       info.st_mode & S_IFMT == S_IFDIR || info.st_mode & S_IFMT == S_IFREG,
                       now.timeIntervalSince1970 - Double(info.st_mtimespec.tv_sec) >= minimumAge else { continue }
+                // Legacy staging files have no directory lock. For folders, skip on
+                // contention or any open error and check that we locked the item we inspected.
+                let lock: FileHandle?
+                if info.st_mode & S_IFMT == S_IFDIR {
+                    guard let held = try? lockDirectory(url) else { continue }
+                    lock = held
+                    var locked = stat()
+                    guard fstat(held.fileDescriptor, &locked) == 0,
+                          locked.st_dev == info.st_dev, locked.st_ino == info.st_ino else { continue }
+                } else {
+                    lock = nil
+                }
+                defer { try? lock?.close() }
                 if (try? fm.removeItem(at: url)) != nil { removed += 1 }
             }
         }
