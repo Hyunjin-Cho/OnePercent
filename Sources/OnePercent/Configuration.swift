@@ -143,7 +143,10 @@ public struct OnePercentConfiguration: Sendable {
     public var problems: [String] {
         var list: [String] = []
         if !Self.isValidRepository(repository) { list.append("repository must be owner/name") }
+        // 2026-12-27 (#57): 배포 빌드는 testRepository 를 쓰지 않는다 — 쓰지 않는 값 때문에 실제 업데이트가 막히지 않게 검사도 같은 조건에서만 한다.
+        #if DEBUG
         if let testRepository, !Self.isValidRepository(testRepository) { list.append("testRepository must be owner/name") }
+        #endif
         if !Self.isValidTeam(teamIdentifier) { list.append("teamIdentifier must be 10 uppercase letters or digits") }
         if !Self.isValidBundleIdentifier(bundleIdentifier) { list.append("bundleIdentifier has unsupported characters") }
         if !Self.isValidAppName(appName) { list.append("appName must be a plain file name") }
@@ -157,6 +160,10 @@ public struct OnePercentConfiguration: Sendable {
             list.append("allowedHosts entry \"\(bad)\" must be a lowercase host name, or *. and a name with at least two labels")
         }
         if limits.maxAssetBytes <= 0 || limits.maxMetadataBytes <= 0 { list.append("limits must be positive") }
+        // 2026-12-27 (#57): 0·음수는 여기서 알린다. 예전엔 통과해서, 받은 뒤에 늘 거부됐다. 무한대 초(제한 없음)는 예전처럼 된다.
+        // 확인 간격은 여기서 막지 않는다 — 간격 하나 때문에 [지금 확인]과 설치까지 막히면, 이미 나간 앱을 고칠 길이 없다(배포 전 리뷰).
+        let archive = limits.archive
+        if archive.entries <= 0 || archive.bytes == 0 || !(archive.seconds > 0) { list.append("limits.archive must be positive") }
         return list
     }
 
@@ -191,6 +198,15 @@ public struct OnePercentConfiguration: Sendable {
             && !name.contains("/") && !name.contains("\0") && !name.contains("\n") && !name.contains("\r")
     }
 
+    /// Why apps could never pick an asset with this name, or `nil` when they can. The updater, the check before uploading and
+    /// the check after publishing all use it. 2026-12-27 (#57): 앱만 거르던 이름이 올리기 전 검사는 통과했다.
+    static func assetNameProblem(_ name: String) -> String? {
+        if name.isEmpty { return "the asset name is empty" }
+        if name.contains("/") { return "the asset name \(name) has a slash" }
+        if name.hasPrefix(".") { return "the asset name \(name) starts with a dot" }
+        return nil
+    }
+
     static func isTagCharacter(_ character: Character) -> Bool {
         character.isASCII && (character.isLetter || character.isNumber || character == "." || character == "-" || character == "_")
     }
@@ -204,7 +220,8 @@ public enum CheckSchedule: Sendable, Equatable {
     case weekly
     /// Once every 24 hours.
     case daily
-    /// Once every given number of seconds (at least one hour).
+    /// Once every given number of seconds. Anything under an hour — also zero or less — counts as one hour. With `.infinity`
+    /// only the very first check runs; use ``manual`` for no background checks at all.
     case every(TimeInterval)
     /// Never in the background. Only ``OnePercentUpdater/checkNow(userInitiated:showNotice:)`` asks.
     case manual

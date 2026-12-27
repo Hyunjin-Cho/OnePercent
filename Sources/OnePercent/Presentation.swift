@@ -12,7 +12,8 @@ public struct UpdateStatusPresentation: Equatable, Sendable {
     public let line: Line
     /// Show the install button.
     public let showsInstallButton: Bool
-    /// Pressing install must ask GitHub again first (after a relaunch only the stored latest version is known, not the file).
+    /// Pressing install asks GitHub again first (after a relaunch only the stored latest version is known, not the file —
+    /// or the last download showed that the file on GitHub is no longer the one that was found).
     public let installRechecksFirst: Bool
     /// Show a cancel button (while downloading or verifying).
     public let showsCancelButton: Bool
@@ -21,10 +22,11 @@ public struct UpdateStatusPresentation: Equatable, Sendable {
     /// The last error, if any — shown in addition to the line.
     public let error: OnePercentError?
 
-    static func resolve(phase: OnePercentUpdater.Phase, error: OnePercentError?, storedLatestIsNewer: Bool) -> Self {
+    static func resolve(phase: OnePercentUpdater.Phase, error: OnePercentError?, storedLatestIsNewer: Bool,
+                        needsRecheck: Bool = false) -> Self {
         switch phase {
         case .available:
-            return Self(resolved: .newVersion, install: true, menu: true, error: error)
+            return Self(resolved: .newVersion, install: true, recheck: needsRecheck, menu: true, error: error)
         case .idle where storedLatestIsNewer:
             // 2026-11-13 (하늘키보드 #227 F-2): 다시 켠 뒤에도 설치 버튼이 남아야 한다. 버튼은 누를 때 다시 물은 뒤 설치한다.
             return Self(resolved: .newVersion, install: true, recheck: true, menu: true, error: error)

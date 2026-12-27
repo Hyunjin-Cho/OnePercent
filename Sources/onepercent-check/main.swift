@@ -2,6 +2,7 @@
 // 2026-11-20 (PR #1 코드 리뷰 P3-18 반영: 규칙 오타 거부, 이전 릴리스와의 상승 검사, 접미어 키, --help).
 // 2026-11-22 (#20): 앱이 바꾼 설정(상한·자산 이름·빌드 규칙)을 넘길 옵션을 더했다 — 기본값으로만 보면 '사용자 Mac 과 같은 검사'가
 // 아니었다(더 엄격한 상한의 앱은 여기서 통과하고 앱에서 거부될 수 있었다).
+// 2026-12-27 (#57): 메타데이터 상한·허용 호스트 옵션, 큰 수 넘침 안내, 건너뛴 검사를 결과에 적기.
 // 2026-11-24 (#38): --published(올린 뒤, 앱이 실제로 받을 것을 같은 코드로 받아 검사) · AppleDouble 경고 · 최소 macOS·프로세서 표시.
 import Foundation
 import OnePercent
@@ -31,6 +32,8 @@ If your app changes these settings, pass the same values so the check matches us
   --asset-name NAME             the asset name your assetName gives for this tag
   --no-build-increase           requireBuildIncrease = false
   --max-asset-mb N              limits.maxAssetBytes (default 500)
+  --max-metadata-kb N           limits.maxMetadataBytes (default 2048; used with --published)
+  --allowed-hosts A,B           allowedHosts (default GitHub's; used with --published)
   --max-entries N               limits.archive.entries (default 50000)
   --max-unpacked-mb N           limits.archive.bytes (default 2048)
   --unpack-seconds N            limits.archive.seconds (default 300)
@@ -54,8 +57,8 @@ while let argument = arguments.popFirst() {
     values[key] = value
 }
 let known: Set<String> = ["zip", "tag", "repository", "team", "bundle-id", "app-name", "scheme", "tag-prefix", "suffix-key",
-                          "previous-version", "previous-build", "asset-name", "max-asset-mb", "max-entries", "max-unpacked-mb",
-                          "unpack-seconds"]
+                          "previous-version", "previous-build", "asset-name", "max-asset-mb", "max-metadata-kb", "allowed-hosts",
+                          "max-entries", "max-unpacked-mb", "unpack-seconds"]
 if let unknown = values.keys.first(where: { !known.contains($0) }) { fail("unknown option --\(unknown)") }
 let published = flags.contains("published")
 if published, values["zip"] != nil || values["tag"] != nil { fail("--published checks the latest release — leave out --zip and --tag") }
@@ -78,14 +81,24 @@ if (values["previous-version"] == nil) != (values["previous-build"] == nil) {
     guard let number = Int(text), number > 0 else { fail("--\(name) needs a positive whole number, not \(text)") }
     return number
 }
-let mebibyte = 1024 * 1024
+
+/// `--name` in bytes, given in units of `unit` bytes.
+@MainActor func bytes(_ name: String, unit: Int, default fallback: Int) -> Int {
+    let (value, overflow) = positive(name, default: fallback / unit).multipliedReportingOverflow(by: unit)
+    guard !overflow else { fail("--\(name) is too large: \(values[name] ?? "")") }
+    return value
+}
+let kibibyte = 1024, mebibyte = 1024 * 1024
 let standard = Limits.standard
 let limits = Limits(
-    maxAssetBytes: positive("max-asset-mb", default: standard.maxAssetBytes / mebibyte) * mebibyte,
-    maxMetadataBytes: standard.maxMetadataBytes,
+    maxAssetBytes: bytes("max-asset-mb", unit: mebibyte, default: standard.maxAssetBytes),
+    maxMetadataBytes: bytes("max-metadata-kb", unit: kibibyte, default: standard.maxMetadataBytes),
     archive: ArchiveLimits(entries: positive("max-entries", default: standard.archive.entries),
-                           bytes: UInt64(positive("max-unpacked-mb", default: Int(standard.archive.bytes) / mebibyte)) * UInt64(mebibyte),
+                           bytes: UInt64(bytes("max-unpacked-mb", unit: mebibyte, default: Int(standard.archive.bytes))),
                            seconds: TimeInterval(positive("unpack-seconds", default: Int(standard.archive.seconds)))))
+let allowedHosts = values["allowed-hosts"].map { list in
+    Set(list.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+} ?? OnePercentConfiguration.githubHosts
 let assetName = values["asset-name"]
 let configuration = OnePercentConfiguration(repository: values["repository"]!, teamIdentifier: values["team"]!,
                                             bundleIdentifier: values["bundle-id"]!, appName: values["app-name"]!,
@@ -93,7 +106,7 @@ let configuration = OnePercentConfiguration(repository: values["repository"]!, t
                                             assetName: assetName.map { name in { @Sendable _ in name } },
                                             versionSuffixInfoKey: values["suffix-key"],
                                             requireBuildIncrease: !flags.contains("no-build-increase"),
-                                            limits: limits)
+                                            limits: limits, allowedHosts: allowedHosts)
 let checkSignature = !flags.contains("no-signature")
 let report = published
     ? await OnePercentReleaseCheck.checkPublished(configuration: configuration, checkSignature: checkSignature,
@@ -104,8 +117,17 @@ let report = published
 if published, let tag = report.tag { print("Latest release of \(configuration.repository): \(tag)") }
 for warning in report.warnings { print("⚠ \(warning)") }
 if report.problems.isEmpty {
+    let app = "\(values["app-name"]!) \(report.bundleVersion ?? "?") (build \(report.build ?? "?"))"
     let compared = values["previous-version"].map { " and is newer than \($0) (build \(values["previous-build"]!))" } ?? ""
-    print("OK — \(values["app-name"]!) \(report.bundleVersion ?? "?") (build \(report.build ?? "?")) would be accepted\(compared).")
+    // Apps run these two as well, so without them the answer is not "would be accepted".
+    let skipped = (checkSignature ? [] : ["the Developer ID signature and notarization (--no-signature)"])
+        + (compared.isEmpty ? ["that it is newer than the release before it (--previous-version, --previous-build)"] : [])
+    if skipped.isEmpty {
+        print("OK — \(app) would be accepted\(compared).")
+    } else {
+        print("OK as far as checked — \(app) passed every check that ran\(compared).")
+        for check in skipped { print("  Not checked: \(check)") }
+    }
     let processors = report.architectures.isEmpty ? "unreadable" : report.architectures.joined(separator: ", ")
     print("  Needs macOS \(report.minimumSystemVersion.map { "\($0) or later" } ?? "— (no LSMinimumSystemVersion)") · processors: \(processors)")
     print("  Apps with OnePercent 0.2.0 or later do not install it on a Mac below that macOS or without one of those processors.")

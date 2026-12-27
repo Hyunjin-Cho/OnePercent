@@ -12,6 +12,8 @@ struct SystemProfile: Sendable {
     var runnableArchitectures: Set<Int>
     /// The executable architectures of an app, or `nil` when they cannot be read. Swapped in tests (fixture apps are not Mach-O).
     var architectures: @Sendable (URL) -> [Int]?
+    /// The parts of an app's executable, in file order, with the macOS each was built for. Empty when unreadable.
+    var executableParts: @Sendable (URL) -> [ExecutablePart] = { ExecutablePart.read(app: $0) }
 
     /// The version as people write it: `27.2.1`, or `28.0` for 28.0.0.
     var versionText: String { Compatibility.display(version) }
@@ -70,15 +72,97 @@ enum Compatibility {
     /// The macOS requirement is judged first; an unreadable architecture list is not a reason to refuse — the code signature
     /// check already refused a broken executable.
     static func problem(info: [String: Any]?, app: URL, version: String, system: SystemProfile) -> OnePercentError? {
-        if let text = info?["LSMinimumSystemVersion"] as? String, let minimum = parseVersion(text),
-           !isAtLeast(system.version, minimum) {
-            return .requiresNewerSystem(version: version, minimum: text.trimmingCharacters(in: .whitespaces), running: system.versionText)
+        if let required = requirement(info: info, parts: system.executableParts(app), runnable: system.runnableArchitectures),
+           !isAtLeast(system.version, required.version) {
+            return .requiresNewerSystem(version: version, minimum: required.text, running: system.versionText)
         }
         if let architectures = system.architectures(app), !architectures.isEmpty,
            system.runnableArchitectures.isDisjoint(with: architectures) {
             return .unsupportedProcessor(version: version)
         }
         return nil
+    }
+
+    /// The highest macOS an app asks for on a Mac that runs `runnable`, or `nil` when it asks for none.
+    ///
+    /// 2026-12-27 (#57): `LSMinimumSystemVersion` 만 봤다. 실측(macOS 27.2.1, Apple silicon) — macOS 는 그 키와 함께 **실행 파일의
+    /// 첫 조각**에 적힌 최소 macOS 도 보고 거부한다(-10825). 키가 14.0 이어도 실행 파일이 더 높으면 앱이 안 열린다.
+    /// `LSMinimumSystemVersionByArchitecture` 는 이 macOS 가 강제하지 않았지만, 개발자가 적은 요구라 지킨다.
+    static func requirement(info: [String: Any]?, parts: [ExecutablePart], runnable: Set<Int>) -> (version: [Int], text: String)? {
+        var found: [(version: [Int], text: String)] = []
+        func add(_ value: Any?) {
+            guard let text = value as? String, let version = parseVersion(text) else { return }
+            found.append((version, text.trimmingCharacters(in: .whitespaces)))
+        }
+        add(info?["LSMinimumSystemVersion"])
+        // The part this Mac runs: its own processor's when there is one.
+        let arm = NSBundleExecutableArchitectureARM64, intel = NSBundleExecutableArchitectureX86_64
+        let present = parts.isEmpty ? runnable : runnable.intersection(parts.map(\.architecture))
+        if let native = present.contains(arm) ? arm : present.first {
+            let name = native == arm ? "arm64" : native == intel ? "x86_64" : ""
+            add((info?["LSMinimumSystemVersionByArchitecture"] as? [String: Any])?[name])
+            for part in parts where part.architecture == native { if let minimum = part.minimumSystem { found.append((minimum, display(minimum))) } }
+        }
+        if let first = parts.first?.minimumSystem { found.append((first, display(first))) }
+        return found.reduce(nil) { highest, next in
+            guard let highest else { return next }
+            return isAtLeast(highest.version, next.version) ? highest : next
+        }
+    }
+}
+
+/// One part of a Mach-O file: the processor it is for, and the macOS it was built for (`nil` when it does not say).
+struct ExecutablePart: Equatable, Sendable {
+    let architecture: Int
+    let minimumSystem: [Int]?
+
+    static func read(app: URL) -> [ExecutablePart] {
+        let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+        guard let name = info?["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/") else { return [] }
+        return read(file: app.appendingPathComponent("Contents/MacOS").appendingPathComponent(name))
+    }
+
+    /// Reads headers only. Anything unexpected ends the reading — what was read so far counts.
+    static func read(file: URL) -> [ExecutablePart] {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
+        defer { try? handle.close() }
+        func bytes(at offset: UInt64, count: Int) -> [UInt8]? {
+            guard (try? handle.seek(toOffset: offset)) != nil, let data = try? handle.read(upToCount: count), data.count == count else { return nil }
+            return [UInt8](data)
+        }
+        func big(_ b: [UInt8], _ i: Int) -> UInt32 { (0..<4).reduce(0) { $0 << 8 | UInt32(b[i + $1]) } }
+        func little(_ b: [UInt8], _ i: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(b[i + $1]) << (8 * UInt32($1)) } }
+
+        guard let head = bytes(at: 0, count: 8) else { return [] }
+        var starts: [UInt64] = [0]
+        let wide = big(head, 0) == 0xcafe_babf                               // FAT_MAGIC_64
+        if wide || big(head, 0) == 0xcafe_babe {                             // FAT_MAGIC
+            let count = Int(big(head, 4)), size = wide ? 32 : 20
+            guard (1...16).contains(count), let table = bytes(at: 8, count: count * size) else { return [] }
+            starts = (0..<count).map { index in
+                let at = index * size + 8
+                return wide ? UInt64(big(table, at)) << 32 | UInt64(big(table, at + 4)) : UInt64(big(table, at))
+            }
+        }
+        var parts: [ExecutablePart] = []
+        for start in starts {
+            guard let header = bytes(at: start, count: 32), little(header, 0) == 0xfeed_facf else { return parts }   // MH_MAGIC_64
+            let commands = Int(little(header, 16)), length = Int(little(header, 20))
+            guard length <= 1 << 20, let table = bytes(at: start + 32, count: length) else { return parts }
+            var minimum: [Int]?
+            var at = 0
+            for _ in 0..<commands {
+                guard at + 16 <= length else { break }
+                let command = little(table, at), size = Int(little(table, at + 4))
+                guard size >= 8 else { break }
+                // LC_BUILD_VERSION for macOS (platform, then minos), or the older LC_VERSION_MIN_MACOSX.
+                let packed = command == 0x32 && little(table, at + 8) == 1 ? little(table, at + 12) : command == 0x24 ? little(table, at + 8) : nil
+                if let packed { minimum = [Int(packed >> 16), Int(packed >> 8 & 0xff), Int(packed & 0xff)] }
+                at += size
+            }
+            parts.append(ExecutablePart(architecture: Int(little(header, 4)), minimumSystem: minimum))
+        }
+        return parts
     }
 }
 
@@ -91,20 +175,29 @@ struct IncompatibleRecord: Equatable {
     /// The processors that could run here when the record was made — a record moved to another Mac (Migration Assistant
     /// copies preferences) does not apply there.
     let runnable: [Int]
+    /// Which file was judged — a release's ZIP can be replaced without a new version. `nil` in records before 0.2.3.
+    let file: String?
 
-    init(version: String, minimumSystem: String?, runnable: [Int]) {
+    init(version: String, minimumSystem: String?, runnable: [Int], file: String? = nil) {
         self.version = version
         self.minimumSystem = minimumSystem
         self.runnable = runnable.sorted()
+        self.file = file
     }
 
+    private static func fileKey(_ asset: ReleaseAsset) -> String { "\(asset.size) \(asset.sha256 ?? "-")" }
+
+    /// The record is about this very file (or is too old to say).
+    func isAbout(_ asset: ReleaseAsset) -> Bool { file == nil || file == Self.fileKey(asset) }
+
     /// The record for an incompatibility error, or `nil` for any other error.
-    init?(error: OnePercentError, system: SystemProfile) {
+    init?(error: OnePercentError, system: SystemProfile, asset: ReleaseAsset? = nil) {
+        let file = asset.map(Self.fileKey)
         switch error {
         case .requiresNewerSystem(let version, let minimum, _):
-            self.init(version: version, minimumSystem: minimum, runnable: Array(system.runnableArchitectures))
+            self.init(version: version, minimumSystem: minimum, runnable: Array(system.runnableArchitectures), file: file)
         case .unsupportedProcessor(let version):
-            self.init(version: version, minimumSystem: nil, runnable: Array(system.runnableArchitectures))
+            self.init(version: version, minimumSystem: nil, runnable: Array(system.runnableArchitectures), file: file)
         default:
             return nil
         }
@@ -113,12 +206,13 @@ struct IncompatibleRecord: Equatable {
     init?(stored: Any?) {
         guard let dictionary = stored as? [String: Any], let version = dictionary["version"] as? String,
               let runnable = dictionary["runnable"] as? [Int] else { return nil }
-        self.init(version: version, minimumSystem: dictionary["minimumSystem"] as? String, runnable: runnable)
+        self.init(version: version, minimumSystem: dictionary["minimumSystem"] as? String, runnable: runnable, file: dictionary["file"] as? String)
     }
 
     var stored: [String: Any] {
         var dictionary: [String: Any] = ["version": version, "runnable": runnable]
         if let minimumSystem { dictionary["minimumSystem"] = minimumSystem }
+        if let file { dictionary["file"] = file }
         return dictionary
     }
 

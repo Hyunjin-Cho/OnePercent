@@ -27,18 +27,22 @@ enum UpdateDecision {
     /// - `forced` (the user pressed "Check now"): always.
     /// - automatic checks off, or `.manual`: never in the background.
     /// - never checked, or the clock went backwards (last check in the future): yes.
+    /// - a newer release was found without its ZIP (`awaitingAsset`): yes, at every hourly tick until the ZIP is there.
     /// - otherwise by schedule. A user check also counts as the last check.
     static func shouldCheckNow(schedule: CheckSchedule, automaticChecksEnabled: Bool, lastCheck: Date?, now: Date,
-                               forced: Bool, calendar: Calendar = checkCalendar) -> Bool {
+                               forced: Bool, awaitingAsset: Bool = false, calendar: Calendar = checkCalendar) -> Bool {
         if forced { return true }
         guard automaticChecksEnabled, schedule != .manual else { return false }
+        if awaitingAsset { return true }
         guard let lastCheck else { return true }
         if lastCheck > now { return true }
         switch schedule {
         case .monthly: return lastCheck < startOfMonth(containing: now, calendar: calendar)
         case .weekly: return now.timeIntervalSince(lastCheck) >= 7 * 24 * 60 * 60 - scheduleSlack
         case .daily: return now.timeIntervalSince(lastCheck) >= 24 * 60 * 60 - scheduleSlack
-        case .every(let interval): return now.timeIntervalSince(lastCheck) >= max(interval, minimumInterval) - scheduleSlack
+        case .every(let interval):
+            // 2026-12-27 (#57): 숫자가 아닌 값(NaN)은 어떤 비교도 거짓이라 자동 확인이 말없이 멈췄다 — 가장 짧은 간격으로 본다.
+            return now.timeIntervalSince(lastCheck) >= (interval > minimumInterval ? interval : minimumInterval) - scheduleSlack
         case .manual: return false
         }
     }
@@ -64,7 +68,8 @@ enum UpdateDecision {
     /// 지금 돌고 있는 핫픽스 자신이 '새 버전'으로 안내됐다(설치는 빌드 번호 검사에서 계속 거부).
     static func runningVersion(info: [String: Any]?, configuration: OnePercentConfiguration) -> String {
         if let version = bundleVersion(info: info, configuration: configuration) { return version }
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0"
+        // 2026-12-27 (#57): 키가 없으면 "0" 이라고 했다 — 숫자 규칙에선 유효한 버전이라 모든 릴리스가 새 버전이 됐다. 읽을 수 없는 값으로 남긴다.
+        let short = info?["CFBundleShortVersionString"] as? String ?? "(no CFBundleShortVersionString)"
         guard let key = configuration.versionSuffixInfoKey, let raw = info?[key] else { return short }
         return short + ((raw as? String) ?? " (\(key) is not text)")
     }
@@ -83,6 +88,48 @@ enum UpdateDecision {
         guard configuration.requireBuildIncrease else { return nil }
         guard let currentBuild, let newBuild, buildScheme.isValid(currentBuild), buildScheme.isValid(newBuild) else { return .buildUnreadable }
         return buildScheme.isNewer(newBuild, than: currentBuild) ? nil : .buildNotHigher
+    }
+
+    /// NSDictionary(contentsOf:) reads the file itself; Bundle would answer from its cache.
+    private static func info(at url: URL) -> [String: Any]? {
+        NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+    }
+
+    static func installedIdentifier(at url: URL) -> String? { info(at: url)?["CFBundleIdentifier"] as? String }
+
+    /// The app at `url` as it is on disk now, or `nil` when it cannot be read or is another app. Another running copy, or the
+    /// user, may have replaced it since this copy started.
+    /// `alsoKnownAs`: the bundle ID the app had when the install began — a debug build may use its own.
+    static func installedVersion(at url: URL, configuration: OnePercentConfiguration, alsoKnownAs other: String? = nil)
+        -> (version: String, build: String?)? {
+        guard let info = info(at: url), let identifier = info["CFBundleIdentifier"] as? String,
+              identifier == configuration.bundleIdentifier || identifier == other,
+              let version = bundleVersion(info: info, configuration: configuration) else { return nil }
+        return (version, info["CFBundleVersion"] as? String)
+    }
+
+    /// Asked right before replacing the app at `installed`: is the new version still newer than what is on disk **now**?
+    /// 2026-12-27 (#57): 실행 중인 앱의 버전하고만 견줘, 같은 앱이 두 개 떠 있으면 나중 설치가 먼저 깔린 새 버전을 되돌렸다.
+    static func requireNewer(than installed: URL, alsoKnownAs other: String? = nil, version: String, build: String,
+                             configuration: OnePercentConfiguration) throws {
+        guard let onDisk = installedVersion(at: installed, configuration: configuration, alsoKnownAs: other) else {
+            throw OnePercentError.replaceFailed("the installed item is not this app, or its version cannot be read")
+        }
+        if let problem = increaseProblem(currentVersion: onDisk.version, currentBuild: onDisk.build, newVersion: version, newBuild: build,
+                                         configuration: configuration) {
+            throw OnePercentError.verificationFailed([problem])
+        }
+    }
+
+    /// The Info.plist values that tell which version is installed, for the administrator script to compare again as root.
+    static func installedValues(at url: URL, configuration: OnePercentConfiguration) -> [String: String] {
+        let info = info(at: url)
+        let keys = ["CFBundleShortVersionString", "CFBundleVersion", configuration.versionSuffixInfoKey].compactMap { $0 }
+        return keys.reduce(into: [:]) { values, key in
+            // Only names PlistBuddy takes as they are.
+            guard key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return }
+            values[key] = info?[key] as? String
+        }
     }
 
     static func isVersionIncrease(currentVersion: String, currentBuild: String?, newVersion: String?, newBuild: String?,

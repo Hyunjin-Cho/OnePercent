@@ -4,7 +4,7 @@
 
 **한국어** · [English](#english) · [日本語](#japanese) · [简体中文](#chinese-simplified) · [繁體中文](#chinese-traditional)
 
-> **기준일:** 2026-12-12 · 0.2.2 · 관리자 암호가 필요한 설치는 실제 Mac에서 확인할 때까지 기본으로 꺼져 있습니다.
+> **기준일:** 2026-12-27 · 0.2.3 · 관리자 암호가 필요한 설치는 실제 Mac에서 확인할 때까지 기본으로 꺼져 있습니다.
 
 GitHub Releases로 배포하는 macOS 앱의 앱 안 업데이트 부품입니다. 사용자가 [설치]를 눌렀을 때만 내려받고, 내 팀의 Developer ID 서명·Apple 공증·번들 ID·버전과 빌드 번호 상승을 모두 통과하고, 이 Mac에서 열 수 있는 버전(최소 macOS·프로세서)일 때만 앱을 바꿉니다.
 
@@ -21,7 +21,7 @@ GitHub Releases로 배포하는 macOS 앱의 앱 안 업데이트 부품입니�
 ## 추가하기
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.2"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.3"))
 ```
 
 0.1.x에서 올린다면 [CHANGELOG](CHANGELOG.md) 0.2.0의 "What apps must change"를 먼저 보세요 — 오류 종류가 두 개(`requiresNewerSystem`·`unsupportedProcessor`) 늘었고, 화면 오류 문장 끝에 코드가 붙습니다.
@@ -56,7 +56,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
     --previous-version 1.1 --previous-build 7
 ```
 
-통과하면 태그 `1.2`로 GitHub 릴리스를 올리고 ZIP을 붙입니다. 앱에서 상한(`limits`)·`assetName`·`requireBuildIncrease`를 바꿨다면 같은 값을 `--max-asset-mb`·`--max-entries`·`--max-unpacked-mb`·`--asset-name`·`--no-build-increase`로 넘겨야 사용자 Mac과 같은 검사가 됩니다(`--help`). 결과에는 이 버전의 최소 macOS와 프로세서도 나옵니다.
+통과하면 태그 `1.2`로 GitHub 릴리스를 올리고 ZIP을 붙입니다. 앱에서 상한(`limits`)·`allowedHosts`·`assetName`·`requireBuildIncrease`를 바꿨다면 같은 값을 `--max-asset-mb`·`--max-metadata-kb`·`--max-entries`·`--max-unpacked-mb`·`--unpack-seconds`·`--allowed-hosts`·`--asset-name`·`--no-build-increase`로 넘겨야 사용자 Mac과 같은 검사가 됩니다(`--help`). 결과에는 이 버전의 최소 macOS와 프로세서도 나옵니다.
 
 - `--norsrc`가 없으면 확장 속성이 `._` 파일로 ZIP에 들어갑니다. OnePercent는 영향이 없지만, 릴리스 페이지에서 받아 `unzip` 같은 다른 도구로 푼 사람의 앱은 서명이 깨집니다 — 검사 도구가 경고합니다. Finder [압축]은 `__MACOSX`가 들어가 거부될 수 있습니다.
 - 올리고 1분쯤 지나 `--zip`·`--tag` 대신 `--published`로 한 번 더 돌리면, 앱이 실제로 받을 최신 릴리스를 앱과 같은 코드로 받아 검사합니다.
@@ -87,7 +87,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · **English** · [日本語](#japanese) · [简体中文](#chinese-simplified) · [繁體中文](#chinese-traditional)
 
-> **As of:** 2026-12-12 · 0.2.2 · Installs that need an administrator password are off by default until tried on a real Mac.
+> **As of:** 2026-12-27 · 0.2.3 · Installs that need an administrator password are off by default until tried on a real Mac.
 
 A small in-app updater for macOS apps that ship through GitHub Releases. It downloads only when the user presses Install, and replaces the app only if the download passes every check — your Team's Developer ID signature, Apple notarization, bundle ID, a higher version and build number — and can open on this Mac (minimum macOS, processor).
 
@@ -104,7 +104,7 @@ A small in-app updater for macOS apps that ship through GitHub Releases. It down
 ## Add it
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.2"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.3"))
 ```
 
 Coming from 0.1.x? Read "What apps must change" under 0.2.0 in the [CHANGELOG](CHANGELOG.md) first — there are two new errors (`requiresNewerSystem`, `unsupportedProcessor`), and shown errors end with a code.
@@ -139,7 +139,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
     --previous-version 1.1 --previous-build 7
 ```
 
-If it passes, publish a GitHub release with tag `1.2` and attach the ZIP. If your app changes `limits`, `assetName` or `requireBuildIncrease`, pass the same values (`--max-asset-mb`, `--max-entries`, `--max-unpacked-mb`, `--asset-name`, `--no-build-increase`) so the check matches users' Macs (`--help`). It also prints the version's minimum macOS and processors.
+If it passes, publish a GitHub release with tag `1.2` and attach the ZIP. If your app changes `limits`, `allowedHosts`, `assetName` or `requireBuildIncrease`, pass the same values (`--max-asset-mb`, `--max-metadata-kb`, `--max-entries`, `--max-unpacked-mb`, `--unpack-seconds`, `--allowed-hosts`, `--asset-name`, `--no-build-increase`) so the check matches users' Macs (`--help`). It also prints the version's minimum macOS and processors.
 
 - Without `--norsrc`, extended attributes go into the ZIP as `._` files. OnePercent is not affected, but people who download the ZIP and open it with another tool such as `unzip` get an app with a broken signature — the checker warns about it. Finder's Compress can add `__MACOSX`, which is refused.
 - About a minute after publishing, run it again with `--published` instead of `--zip` and `--tag`: it fetches the latest release exactly the way apps do and checks what they will get.
@@ -170,7 +170,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · [English](#english) · **日本語** · [简体中文](#chinese-simplified) · [繁體中文](#chinese-traditional)
 
-> **基準日：** 2026-12-12 · 0.2.2 · 管理者パスワードが必要なインストールは、実機で確認するまで既定でオフです。
+> **基準日：** 2026-12-27 · 0.2.3 · 管理者パスワードが必要なインストールは、実機で確認するまで既定でオフです。
 
 GitHub Releases で配布する macOS アプリのための、小さなアプリ内アップデート部品です。ユーザーが［インストール］を押したときだけダウンロードし、あなたのチームの Developer ID 署名・Apple 公証・バンドル ID・バージョンとビルド番号の上昇をすべて通過し、この Mac で開けるバージョン（最小 macOS・プロセッサ）の場合にだけアプリを置き換えます。
 
@@ -187,7 +187,7 @@ GitHub Releases で配布する macOS アプリのための、小さなアプリ
 ## 追加する
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.2"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.3"))
 ```
 
 0.1.x から上げる場合は、まず [CHANGELOG](CHANGELOG.md) の 0.2.0「What apps must change」を読んでください — エラーの種類が 2 つ（`requiresNewerSystem`・`unsupportedProcessor`）増え、表示されるエラー文の末尾にコードが付きます。
@@ -222,7 +222,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
     --previous-version 1.1 --previous-build 7
 ```
 
-通過したら、タグ `1.2` で GitHub リリースを公開し、ZIP を添付します。アプリで上限（`limits`）・`assetName`・`requireBuildIncrease` を変えている場合は、同じ値を `--max-asset-mb`・`--max-entries`・`--max-unpacked-mb`・`--asset-name`・`--no-build-increase` で渡すと、ユーザーの Mac と同じ検査になります（`--help`）。結果には、このバージョンの最小 macOS とプロセッサも表示されます。
+通過したら、タグ `1.2` で GitHub リリースを公開し、ZIP を添付します。アプリで上限（`limits`）・`allowedHosts`・`assetName`・`requireBuildIncrease` を変えている場合は、同じ値を `--max-asset-mb`・`--max-metadata-kb`・`--max-entries`・`--max-unpacked-mb`・`--unpack-seconds`・`--allowed-hosts`・`--asset-name`・`--no-build-increase` で渡すと、ユーザーの Mac と同じ検査になります（`--help`）。結果には、このバージョンの最小 macOS とプロセッサも表示されます。
 
 - `--norsrc` がないと、拡張属性が `._` ファイルとして ZIP に入ります。OnePercent には影響しませんが、リリースページからダウンロードして `unzip` など別のツールで展開した人のアプリは署名が壊れます — 検査ツールが警告します。Finder の［圧縮］は `__MACOSX` が入り、拒否されることがあります。
 - 公開して 1 分ほど経ったら、`--zip`・`--tag` の代わりに `--published` でもう一度実行してください。アプリと同じコードで最新リリースを取得し、アプリが実際に受け取るものを検査します。
@@ -253,7 +253,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · [English](#english) · [日本語](#japanese) · **简体中文** · [繁體中文](#chinese-traditional)
 
-> **基准日：** 2026-12-12 · 0.2.2 · 需要管理员密码的安装在真机上验证之前默认关闭。
+> **基准日：** 2026-12-27 · 0.2.3 · 需要管理员密码的安装在真机上验证之前默认关闭。
 
 为通过 GitHub Releases 分发的 macOS 应用准备的小型应用内更新组件。只有用户点击［安装］时才会下载，并且只有通过你团队的 Developer ID 签名、Apple 公证、Bundle ID、版本号与构建号提升的全部检查，而且能在这台 Mac 上打开（最低 macOS、处理器）时，才会替换应用。
 
@@ -270,7 +270,7 @@ MIT — [LICENSE](LICENSE)
 ## 添加
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.2"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.3"))
 ```
 
 从 0.1.x 升级时，请先阅读 [CHANGELOG](CHANGELOG.md) 中 0.2.0 的“What apps must change” — 新增了两种错误（`requiresNewerSystem`、`unsupportedProcessor`），显示的错误句末尾会带上代码。
@@ -305,7 +305,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
     --previous-version 1.1 --previous-build 7
 ```
 
-通过后，用标签 `1.2` 发布 GitHub Release 并附上 ZIP。如果应用改了上限（`limits`）、`assetName` 或 `requireBuildIncrease`，请用 `--max-asset-mb`、`--max-entries`、`--max-unpacked-mb`、`--asset-name`、`--no-build-increase` 传入相同的值，检查才与用户的 Mac 一致（`--help`）。结果中还会显示这个版本的最低 macOS 和处理器。
+通过后，用标签 `1.2` 发布 GitHub Release 并附上 ZIP。如果应用改了上限（`limits`）、`allowedHosts`、`assetName` 或 `requireBuildIncrease`，请用 `--max-asset-mb`、`--max-metadata-kb`、`--max-entries`、`--max-unpacked-mb`、`--unpack-seconds`、`--allowed-hosts`、`--asset-name`、`--no-build-increase` 传入相同的值，检查才与用户的 Mac 一致（`--help`）。结果中还会显示这个版本的最低 macOS 和处理器。
 
 - 不加 `--norsrc` 时，扩展属性会以 `._` 文件进入 ZIP。OnePercent 不受影响，但从发布页面下载并用 `unzip` 等其他工具解压的人，得到的应用签名会损坏 — 检查工具会给出警告。Finder 的［压缩］可能加入 `__MACOSX` 而被拒绝。
 - 发布约一分钟后，用 `--published` 代替 `--zip` 和 `--tag` 再运行一次：它用与应用相同的代码获取最新发布，检查应用实际会收到的内容。
@@ -336,7 +336,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · [English](#english) · [日本語](#japanese) · [简体中文](#chinese-simplified) · **繁體中文**
 
-> **基準日：** 2026-12-12 · 0.2.2 · 需要管理者密碼的安裝在實機驗證之前預設關閉。
+> **基準日：** 2026-12-27 · 0.2.3 · 需要管理者密碼的安裝在實機驗證之前預設關閉。
 
 為透過 GitHub Releases 發佈的 macOS App 準備的小型 App 內更新元件。只有使用者按下［安裝］時才會下載，並且只有通過你團隊的 Developer ID 簽章、Apple 公證、Bundle ID、版本號與建置號提升的全部檢查，而且能在這台 Mac 上開啟（最低 macOS、處理器）時，才會取代 App。
 
@@ -353,7 +353,7 @@ MIT — [LICENSE](LICENSE)
 ## 加入
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.2"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.3"))
 ```
 
 從 0.1.x 升級時，請先閱讀 [CHANGELOG](CHANGELOG.md) 中 0.2.0 的「What apps must change」 — 新增了兩種錯誤（`requiresNewerSystem`、`unsupportedProcessor`），顯示的錯誤句末尾會帶上代碼。
@@ -388,7 +388,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
     --previous-version 1.1 --previous-build 7
 ```
 
-通過後，用標籤 `1.2` 發佈 GitHub Release 並附上 ZIP。如果 App 改了上限（`limits`）、`assetName` 或 `requireBuildIncrease`，請用 `--max-asset-mb`、`--max-entries`、`--max-unpacked-mb`、`--asset-name`、`--no-build-increase` 傳入相同的值，檢查才會與使用者的 Mac 一致（`--help`）。結果中也會顯示這個版本的最低 macOS 和處理器。
+通過後，用標籤 `1.2` 發佈 GitHub Release 並附上 ZIP。如果 App 改了上限（`limits`）、`allowedHosts`、`assetName` 或 `requireBuildIncrease`，請用 `--max-asset-mb`、`--max-metadata-kb`、`--max-entries`、`--max-unpacked-mb`、`--unpack-seconds`、`--allowed-hosts`、`--asset-name`、`--no-build-increase` 傳入相同的值，檢查才會與使用者的 Mac 一致（`--help`）。結果中也會顯示這個版本的最低 macOS 和處理器。
 
 - 不加 `--norsrc` 時，延伸屬性會以 `._` 檔案進入 ZIP。OnePercent 不受影響，但從發佈頁面下載並用 `unzip` 等其他工具解壓的人，得到的 App 簽章會損壞 — 檢查工具會提出警告。Finder 的［壓縮］可能加入 `__MACOSX` 而被拒絕。
 - 發佈約一分鐘後，用 `--published` 取代 `--zip` 和 `--tag` 再執行一次：它用與 App 相同的程式碼取得最新發佈，檢查 App 實際會收到的內容。

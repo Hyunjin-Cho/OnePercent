@@ -49,7 +49,10 @@ enum UpdateArchive {
     /// Bytes read from the end: the end record (22 bytes) and a possible ZIP64 locator in front of it (20 bytes).
     static let tailBytes = 64
     /// Most central-directory bytes read. A 221-entry release had 28,193 bytes.
-    static let maxDirectoryBytes = 4 * 1024 * 1024
+    /// 2026-12-27 (#57): 4 MiB 였다 — 기본 상한 50,000개 안의 앱(4만 개 × 110바이트)도 "목록을 읽지 못함"으로 거부됐다. 5만 개 × 335바이트까지 읽는다.
+    static let maxDirectoryBytes = 16 * 1024 * 1024
+    /// What OnePercent before 0.2.3 reads. The release check warns above it: apps already out refuse such a ZIP.
+    static let oldMaxDirectoryBytes = 4 * 1024 * 1024
 
     private static func u16(_ b: [UInt8], _ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
     private static func u32(_ b: [UInt8], _ i: Int) -> UInt32 {
@@ -57,6 +60,13 @@ enum UpdateArchive {
     }
     private static func signature(_ b: [UInt8], _ i: Int, _ third: UInt8, _ fourth: UInt8) -> Bool {
         i >= 0 && i + 4 <= b.count && b[i] == 0x50 && b[i + 1] == 0x4b && b[i + 2] == third && b[i + 3] == fourth
+    }
+
+    /// The central directory's size as the end record states it, whatever it is — for a message that names the number.
+    static func declaredDirectoryBytes(tail: [UInt8]) -> Int? {
+        let index = tail.count - 22
+        guard signature(tail, index, 0x05, 0x06) else { return nil }
+        return Int(u32(tail, index + 12))
     }
 
     /// The central directory's location from the end record. `nil` for a comment, multiple disks, ZIP64,
@@ -123,6 +133,15 @@ enum UpdateArchive {
         return Array(text.decomposedStringWithCanonicalMapping.utf8) == Array(appFolder.decomposedStringWithCanonicalMapping.utf8)
     }
 
+    /// For messages: the nearest whole number, and 0 only for less than 1.
+    static func megabytes(_ bytes: UInt64) -> UInt64 {
+        let whole = 1024 * 1024 as UInt64
+        return bytes < whole ? 0 : bytes / whole + (bytes % whole >= whole / 2 ? 1 : 0)
+    }
+    static func wholeSeconds(_ seconds: TimeInterval) -> Int {
+        seconds < 1 ? 0 : Int(min(seconds.rounded(), 1e9))
+    }
+
     /// The listing check before unpacking. `nil` means it may be unpacked.
     static func problem(_ entries: [ZipEntry], limits: ArchiveLimits, appFolder: String) -> ArchiveProblem? {
         guard !entries.isEmpty else { return .empty }
@@ -131,7 +150,7 @@ enum UpdateArchive {
         var links: [String] = []
         for entry in entries {
             let (sum, overflow) = total.addingReportingOverflow(entry.uncompressedSize)
-            guard !overflow, sum <= limits.bytes else { return .tooLarge(maxMB: limits.bytes / 1024 / 1024) }
+            guard !overflow, sum <= limits.bytes else { return .tooLarge(maxMB: megabytes(limits.bytes)) }
             total = sum
             guard isInsideApp(entry.name, appFolder: appFolder) else { return .outsideApp(appFolder: appFolder) }
             if entry.isSymbolicLink {
@@ -166,9 +185,9 @@ enum UpdateArchive {
 
     /// While unpacking: stop as soon as bytes on disk, item count or elapsed time passes a limit.
     static func extractionProblem(bytes: UInt64, items: Int, elapsed: TimeInterval, limits: ArchiveLimits) -> ArchiveProblem? {
-        if bytes > limits.bytes { return .extractedTooLarge(maxMB: limits.bytes / 1024 / 1024) }
+        if bytes > limits.bytes { return .extractedTooLarge(maxMB: megabytes(limits.bytes)) }
         if items > limits.entries { return .extractedTooManyItems(max: limits.entries) }
-        if elapsed > limits.seconds { return .extractionTimedOut(seconds: Int(limits.seconds)) }
+        if elapsed > limits.seconds { return .extractionTimedOut(seconds: wholeSeconds(limits.seconds)) }
         return nil
     }
 

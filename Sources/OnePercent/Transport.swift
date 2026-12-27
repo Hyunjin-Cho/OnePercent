@@ -122,7 +122,8 @@ final class UpdateTransport: NSObject, URLSessionDataDelegate, @unchecked Sendab
                 data.append(chunk)
             }
             received += chunk.count
-            progress?(Int64(received), expected)
+            // 2026-12-27 (#57): 거절 응답의 본문은 설치 파일이 아니다 — 진행률로 보이지 않게 한다.
+            if response?.statusCode == 200 { progress?(Int64(received), expected) }
         } catch { finish(.failure(error)) }
     }
 

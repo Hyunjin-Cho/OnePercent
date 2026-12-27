@@ -33,7 +33,7 @@ import Testing
 
         func make(_ configuration: OnePercentConfiguration = Fixture.configuration()) -> OnePercentUpdater {
             let environment = OnePercentUpdater.Environment(
-                currentVersion: { [unowned self] _ in version },
+                currentVersion: { [self] _ in version },   // strong on purpose: the updater keeps its harness alive
                 currentBuild: { [unowned self] in build },
                 runningBundleURL: { [unowned self] in self.installed },
                 applicationsDirectory: "/Applications",
@@ -151,8 +151,11 @@ import Testing
         #expect(updater.phase == .upToDate && h.notices.isEmpty)
         let success = updater.lastCheck
         h.nextMonth()
-        for (status, code) in [(403, "rateLimited"), (404, "noRelease"), (429, "rateLimited"), (500, "httpStatus")] {
-            respond("1.0", status: status)
+        // 2026-12-27 (#57): a 403 is a request limit only when GitHub says so; waiting does not help with any other.
+        let limited = ["X-RateLimit-Remaining": "0"], later = ["Retry-After": "60"], left = ["X-RateLimit-Remaining": "12"]
+        for (status, code, headers) in [(403, "rateLimited", limited), (403, "rateLimited", later), (403, "httpStatus", left), (403, "httpStatus", [:]),
+                                        (404, "noRelease", [:]), (429, "rateLimited", [:]), (500, "httpStatus", [:])] as [(Int, String, [String: String])] {
+            NetworkStub.set(ReleaseJSON.apiPath, .init(status: status, body: ReleaseJSON.body(tag: "1.0"), headers: headers))
             await updater.checkNow(userInitiated: false)
             #expect(updater.lastError?.code == code, "HTTP \(status)")
             #expect(updater.lastCheck == success && updater.latestVersion == "1.0", "HTTP \(status) keeps the last success")
@@ -984,7 +987,12 @@ import Testing
         #expect(Harness().make(config).repository == "owner/TestApp", "release builds ignore the test repository")
         #endif
         config.testRepository = "bad/../repo"
+        // 2026-12-27 (#57): a release build does not use the value, so it does not judge it either.
+        #if DEBUG
         #expect(!config.problems.isEmpty)
+        #else
+        #expect(config.problems.isEmpty)
+        #endif
         let h = Harness()
         h.store.set(true, forKey: "OnePercent.allowTestRepository")
         h.store.set("evil/repo", forKey: "OnePercent.testRepository")
