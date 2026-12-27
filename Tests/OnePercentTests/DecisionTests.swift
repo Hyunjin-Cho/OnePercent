@@ -233,8 +233,8 @@ import Testing
         let app = try Fixture.makeApp(root.appendingPathComponent("TestApp.app"), version: "1.0", build: "1")
         let requirement = UpdateDecision.codeRequirement(bundleIdentifier: Fixture.bundleID, team: Fixture.team)
         #expect(!BundleTrust.satisfies(app, requirement: requirement))
-        #expect(!BundleChecks.live.codesignValid(app, requirement))
-        #expect(!BundleChecks.live.notarizationAccepted(app))
+        #expect(try BundleChecks.live.codesignValid(app, requirement) == false)
+        #expect(try BundleChecks.live.notarizationAccepted(app) == false)
     }
 
     // MARK: - Korean particle

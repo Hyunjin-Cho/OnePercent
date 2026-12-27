@@ -1,6 +1,30 @@
 # Changelog
 
-> **기준일:** 2026-12-27 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+> **기준일:** 2026-12-28 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+
+## 0.2.4 — 2026-12-28
+
+Apps on 0.2.3 need no changes. Fixes from the code review of 0.2.3 ([#59](https://github.com/Hyunjin-Cho/OnePercent/issues/59)).
+
+### Installing
+- Another app that was put in your app's place before Install was pressed is no longer overwritten. The running app's own bundle ID counts, not the one found on disk.
+- Administrator installs: the version that was compared is the one the script checks again. After a failed swap, the message says where the displaced item really is, and calls it a backup only when it is one.
+- A signature or notarization check that times out or is killed is no longer reported as a bad signature (`verificationFailed`). It is `replaceFailed` with the tool's name; nothing is installed.
+- The unpacking time limit counts only the unpacking.
+- An update whose executable has a 64-bit universal header (`lipo -fat64`) is refused: macOS does not open such an app. `onepercent-check` reports it too.
+
+### Checking
+- After a relaunch, the install button of an older version goes away when a newer tag has no ZIP yet: that version could not be downloaded any more.
+- While a ZIP is awaited, GitHub is asked once an hour — not again at every launch.
+- Turning automatic checks off counts in every running copy of the app.
+- If the old app is put back after an update that did not reopen, the update is offered again.
+- The hourly timer ends when its updater is released. Call `stopAutomaticChecks()` before you replace an updater.
+- Dates in Chinese follow the user's region.
+
+### Settings and tools
+- `configuration.problems` reports an `appName` with a backslash: no ZIP of such an app was ever accepted.
+- `onepercent-check` reports `allowedHosts` that lack GitHub's hosts, and shows the macOS the executable needs next to `LSMinimumSystemVersion` (`Report.requiredSystemVersions`).
+- `embed-english.sh` leaves the generated file alone when the strings cannot be read. `make-app.sh` shows its usage from any folder.
 
 ## 0.2.3 — 2026-12-27
 

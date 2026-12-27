@@ -80,7 +80,7 @@ public final class OnePercentUpdater {
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let gate: OperationGate
     @ObservationIgnored private let environment: Environment
-    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private(set) var timer: Timer?
     @ObservationIgnored private var firstCheck: Task<Void, Never>?
     /// The check that is waiting for GitHub. An answer counts only while its check is still this one.
     @ObservationIgnored private var activeCheck: ActiveCheck?
@@ -144,7 +144,7 @@ public final class OnePercentUpdater {
 
     struct Keys {
         let automaticChecks, lastCheck, latestVersion, lastNotifiedVersion, lastLaunchedVersion, incompatibleUpdate: String
-        /// A newer release was found without its ZIP: ask again at every hourly tick.
+        /// A newer release was found without its ZIP: when that was. Asked again once an hour. (0.2.3 stored `true`, without the time.)
         let awaitingAsset: String
         /// The tag of the release installed last, exactly as published (`1.2.0` for version `1.2`).
         let installedTag: String
@@ -275,6 +275,16 @@ public final class OnePercentUpdater {
     /// The installed version as far as updates are concerned: what this run put in place, or the running version.
     private var effectiveInstalledVersion: String { installedThisRun ?? currentVersion }
 
+    /// After an update that did not reopen the app, what is on disk **now** counts: the user may have put the old app back.
+    /// 2026-12-28 (#59): 기억한 새 버전만 봐서, 옛 앱을 되돌려 놓아도 앱을 다시 켤 때까지 "최신"이라고 했다.
+    private func refreshInstalledRelease() {
+        guard installedRelease != nil,
+              let onDisk = UpdateDecision.installedApp(at: environment.runningBundleURL(), configuration: configuration,
+                                                       alsoKnownAs: environment.currentIdentifier()),
+              let build = onDisk.build else { return }
+        installedRelease = configuration.versionScheme.isNewer(onDisk.version, than: currentVersion) ? (onDisk.version, build) : nil
+    }
+
     /// The error to report when the version scheme cannot read the running version, or `nil` when it can.
     /// Nothing is newer than an unreadable version, so a check could only ever answer "up to date".
     /// 2026-11-22 (#6): noteLaunch() 만 이 오류를 냈고, 첫 확인이 오류를 지우고 "최신"으로 기록했다 — 둘이 같은 판단을 쓴다.
@@ -301,6 +311,13 @@ public final class OnePercentUpdater {
         guard !suspended else { return }
         automaticChecksEnabled = enabled
         store.set(enabled, forKey: keys.automaticChecks)
+    }
+
+    /// Takes over the switch as it is stored now. 2026-12-28 (#59): 같은 앱을 두 개 켜 두고 한쪽에서 끄면, 다른 쪽은 처음 읽은 값으로
+    /// 계속 묻고 알렸다.
+    private func refreshAutomaticChecks() {
+        let stored = StoredState(store: store, configuration: configuration).automaticChecksEnabled
+        if stored != automaticChecksEnabled { automaticChecksEnabled = stored }
     }
 
     /// Call once at launch. Records the running version, reports whether this launch follows an update, and removes
@@ -335,6 +352,7 @@ public final class OnePercentUpdater {
 
     /// Checks shortly after launch and then every hour whether a check is due (by ``OnePercentConfiguration/schedule``).
     /// An hourly tick instead of one long timer catches up within an hour after sleep or a failed attempt.
+    /// Call ``stopAutomaticChecks()`` before you replace this updater with another one.
     public func startAutomaticChecks() {
         guard timer == nil, !suspended else { return }
         wasScheduled = true
@@ -346,7 +364,9 @@ public final class OnePercentUpdater {
             guard !Task.isCancelled else { return }
             await self?.checkNow(userInitiated: false)
         }
-        let timer = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 60 * 60, repeats: true) { [weak self] timer in
+            // 2026-12-28 (#59): 반복 타이머는 실행 루프가 붙들고 있어서, 업데이터가 사라져도 매시간 헛돌았다.
+            guard self != nil else { timer.invalidate(); return }
             Task { @MainActor [weak self] in
                 guard let self, self.timer != nil else { return }   // stopped between the tick and this task
                 await self.checkNow(userInitiated: false)
@@ -422,25 +442,33 @@ public final class OnePercentUpdater {
     ///   - showNotice: Call ``onUpdateAvailable`` for a found update. Pass `false` when the result is shown in place
     ///     (a settings screen); the version then also counts as announced so no popup repeats it later.
     public func checkNow(userInitiated: Bool = true, showNotice: Bool = true) async {
-        guard activeCheck == nil, !busy, !suspended, !installing else { return }
+        await check(userInitiated: userInitiated, showNotice: showNotice)
+    }
+
+    /// ``checkNow(userInitiated:showNotice:)``. Returns whether this very check ran to its end — `false` when it was turned
+    /// down, or dropped while it waited (``phase`` may then show what another check found).
+    @discardableResult
+    func check(userInitiated: Bool, showNotice: Bool) async -> Bool {
+        guard activeCheck == nil, !busy, !suspended, !installing else { return false }
         // 2026-11-22 (#22): 앱의 다른 작업이 작업권을 쥐고 있을 때, 사용자가 누른 확인은 말없이 끝내지 않는다 —
         // 설치 버튼과 같은 "다른 작업 중"을 남긴다(예전엔 아무 표시 없이 돌아와 버튼이 고장 난 것처럼 보였다). 자동 확인은 조용히 넘어간다.
         if gate.operation != nil {
             if userInitiated { refuse(.busy) }
-            return
+            return false
         }
+        if !userInitiated { refreshAutomaticChecks() }
         guard UpdateDecision.shouldCheckNow(
             schedule: configuration.schedule, automaticChecksEnabled: automaticChecksEnabled,
             lastCheck: lastCheck, now: now(), forced: userInitiated,
-            awaitingAsset: store.object(forKey: keys.awaitingAsset) != nil) else { return }
+            awaitingAsset: store.object(forKey: keys.awaitingAsset).map { $0 as? Date ?? .distantPast }) else { return false }
         guard configuration.problems.isEmpty else {
             refuse(.badConfiguration(configuration.problems.joined(separator: "; ")))
-            return
+            return false
         }
         // 2026-11-22 (#6): 묻지 않는다. 물으면 "최신"으로 기록돼 오류가 사라지고, 한 달 일정이면 다음 달까지 조용했다.
         if let problem = unreadableRunningVersion {
             refuse(problem)
-            return
+            return false
         }
         // 2026-12-27 (#57): 조회마다 번호를 둔다. 예전엔 `busy` 하나라서, 멈췄다 바로 재개하면 옛 응답이 올 때까지 새 확인이 말없이 무시됐다.
         let restore: Phase = if case .available = phase { phase } else { .idle }
@@ -457,14 +485,15 @@ public final class OnePercentUpdater {
             answer = .failure(error)
         }
         // Dropped by suspend() or stopAutomaticChecks(): the answer counts for nothing, and a newer check may be waiting by now.
-        guard activeCheck?.id == check.id else { return }
+        guard activeCheck?.id == check.id else { return false }
         activeCheck = nil
         // 2026-12-27 (#57): 기다리는 동안 앱의 다른 작업(초기화 등)이 작업권을 잡았으면, 그 작업이 지운 값을 응답이 되살리지 않게 버린다.
         guard gate.started == operationsBefore else {
             phase = restore
             if userInitiated { lastError = .busy }
-            return
+            return false
         }
+        refreshInstalledRelease()
         do {
             let release = try answer.get()
             guard let releaseVersion = ReleaseDecision.version(fromTag: release.tag, configuration: configuration) else {
@@ -501,9 +530,12 @@ public final class OnePercentUpdater {
                 // 2026-11-20 (PR #1 리뷰 P2-4): 최신 번호로도 저장하지 않는다. 저장하면 설치할 수 없는 버전의 설치 버튼이 재실행 뒤에도 남았다.
                 // 2026-12-27 (#57): 이번 달에 이미 확인했어도 다음 정시에 다시 묻도록 표시를 남긴다. 알고 있던 바로 그 버전의 파일이
                 // 내려갔으면 후보도 거둔다.
-                store.set(true, forKey: keys.awaitingAsset)
+                // 2026-12-28 (#59): 번호만 남은 후보(다시 켠 뒤, 또는 파일이 달라진 것)도 거둔다. GitHub 는 최신 태그만 알려 주므로 그
+                // 버전을 받을 길이 없는데, 누를 때마다 같은 오류만 내는 설치 버튼이 남았다. 이번 실행에서 찾아 파일 주소를 아는 후보는 둔다.
+                store.set(now(), forKey: keys.awaitingAsset)
                 phase = restore
-                if let latestVersion, configuration.versionScheme.isSame(latestVersion, releaseVersion) {
+                let fileIsKnown = if case .available = restore { !needsRecheck } else { false }
+                if let latestVersion, configuration.versionScheme.isSame(latestVersion, releaseVersion) || (storedLatestIsNewer && !fileIsKnown) {
                     self.latestVersion = nil
                     store.removeObject(forKey: keys.latestVersion)
                     needsRecheck = false
@@ -519,6 +551,7 @@ public final class OnePercentUpdater {
             lastError = Self.describe(error)
             onePercentLog.error("check failed: \(self.lastError?.code ?? "?", privacy: .public)")
         }
+        return true
     }
 
     private func recordSuccessfulCheck(latest: String) {
@@ -533,6 +566,7 @@ public final class OnePercentUpdater {
 
     private func announce(_ update: AvailableUpdate, userInitiated: Bool, showNotice: Bool) {
         let alreadyNotified = lastNotifiedVersion.map { configuration.versionScheme.isSame($0, update.version) } ?? false
+        if !userInitiated { refreshAutomaticChecks() }
         if !showNotice {
             markNotified(update.version)
         } else if (userInitiated || automaticChecksEnabled), (userInitiated || !alreadyNotified), let onUpdateAvailable {
@@ -569,7 +603,8 @@ public final class OnePercentUpdater {
     public func installAvailableUpdate() async {
         // 2026-11-20 (리뷰 P1-2): 다시 켠 뒤 보이는 설치 버튼이 아무 일도 하지 않았다. 여기서 스스로 다시 확인한다.
         if let shown = versionToRecheck, activeCheck == nil, !busy, !suspended, !installing {
-            await checkNow(userInitiated: true, showNotice: false)
+            // 2026-12-28 (#59): 앱이 suspend() 로 버린 확인이면 여기서 끝난다 — 그 뒤 다른 확인이 찾은 결과로 설치를 이어 가지 않는다.
+            guard await check(userInitiated: true, showNotice: false) else { return }
             // 2026-12-27 (#57): 사용자가 누른 버튼은 화면에 보이던 버전의 것이다 — 그새 다른 버전이 나왔으면 보여 주기만 한다.
             guard case .available(let found) = phase, !needsRecheck, configuration.versionScheme.isSame(found.version, shown) else { return }
         }
@@ -622,7 +657,8 @@ public final class OnePercentUpdater {
             target = URL(fileURLWithPath: path)
         }
         // 2026-11-20 오너 결정(A): 관리자 경로가 꺼져 있으면 내려받기 전에 알린다(받아 놓고 못 쓰지 않게).
-        if environment.strategy(target) == .adminPrompt, !configuration.allowsAdministratorInstall {
+        let needsAdministrator = environment.strategy(target) == .adminPrompt
+        if needsAdministrator, !configuration.allowsAdministratorInstall {
             lastError = .administratorInstallDisabled
             return
         }
@@ -637,16 +673,23 @@ public final class OnePercentUpdater {
             lastError = .verificationFailed([.versionNotHigher])
             return
         }
-        let installedIdentifier = UpdateDecision.installedIdentifier(at: target)
+        // 2026-12-28 (#59): 디버그 빌드의 자기 ID 는 실행 중인 앱에서 얻는다. 디스크의 그 자리에서 읽었더니, 설치를 누르기 전에 같은 자리에
+        // 들어온 다른 앱의 ID 가 "이 앱의 ID"가 되어 그 앱을 덮어썼다(실측: 실행 중인 앱은 자리를 빼앗겨도 자기 경로와 ID 를 그대로 답한다).
+        // 관리자 스크립트는 설정의 번들 ID 만 받는다.
+        let ownIdentifier = needsAdministrator ? nil : environment.currentIdentifier()
+        guard UpdateDecision.installedApp(at: target, configuration: configuration, alsoKnownAs: ownIdentifier) != nil else {
+            lastError = UpdateDecision.notThisApp
+            return
+        }
         let workDir = environment.temporaryDirectory.appendingPathComponent(workPrefix + UUID().uuidString, isDirectory: true)
         var placedBuild: String?
         var failure: Error?
-        do { placedBuild = try await place(update, at: target, installedIdentifier: installedIdentifier, workDir: workDir) } catch { failure = error }
+        do { placedBuild = try await place(update, at: target, ownIdentifier: ownIdentifier, workDir: workDir) } catch { failure = error }
+        if placedBuild != nil { rememberTag(of: update, at: target) }
         // 재실행은 앱을 끝내므로 그 전에 지운다(2026-11-07 하늘키보드 #176 F-7).
         // 2026-12-27 (#57): 큰 앱(파일 5만 개)은 지우는 데 3.7초가 걸렸다 — 메인 액터 밖에서 지우고 기다린다.
         await Task.detached(priority: .userInitiated) { try? FileManager.default.removeItem(at: workDir) }.value
         if placedBuild != nil {
-            store.set(update.tag, forKey: keys.installedTag)
             willRelaunch?()
             do { try await environment.relaunch(target) } catch { failure = error }
         }
@@ -671,8 +714,17 @@ public final class OnePercentUpdater {
         onePercentLog.error("install failed: \(described.code, privacy: .public)")
     }
 
+    /// Stores the tag of the release just put in place — unless another running copy has already put a newer one there.
+    /// 2026-12-28 (#59): 작업 폴더를 지운 뒤에(큰 앱은 몇 초) 적었더니, 그 사이 다른 실행이 깐 더 새 버전의 태그를 옛 태그로 덮었다.
+    private func rememberTag(of update: AvailableUpdate, at target: URL) {
+        let onDisk = UpdateDecision.installedApp(at: target, configuration: configuration)
+        if let onDisk, configuration.versionScheme.isNewer(onDisk.version, than: update.version) { return }
+        store.set(update.tag, forKey: keys.installedTag)
+    }
+
     /// Downloads, verifies and puts `update` in place of `target`. Returns the build that was placed.
-    private func place(_ update: AvailableUpdate, at target: URL, installedIdentifier: String?, workDir: URL) async throws -> String {
+    /// `ownIdentifier`: the running app's bundle ID, which may differ from the configured one (a debug build).
+    private func place(_ update: AvailableUpdate, at target: URL, ownIdentifier: String?, workDir: URL) async throws -> String {
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         let workLock = try UpdateReplacement.lockDirectory(workDir)
         defer { try? workLock.close() }
@@ -711,13 +763,13 @@ public final class OnePercentUpdater {
             try await Task.detached(priority: .userInitiated) {
                 try UpdateReplacement.replaceAtomically(destination: target, with: verified, requirement: requirement, verifyCopy: verifyCopy,
                                                         beforeSwap: {
-                    try UpdateDecision.requireNewer(than: $0, alsoKnownAs: installedIdentifier, version: verified.publicVersion,
+                    try UpdateDecision.requireNewer(than: $0, alsoKnownAs: ownIdentifier, version: verified.publicVersion,
                                                     build: verified.identity.build, configuration: configuration)
                 })
             }.value
         case .adminPrompt:
-            try UpdateDecision.requireNewer(than: target, version: verified.publicVersion, build: verified.identity.build,
-                                            configuration: configuration)
+            let compared = try UpdateDecision.requireNewer(than: target, version: verified.publicVersion, build: verified.identity.build,
+                                                           configuration: configuration)
             let token = UUID().uuidString
             var script = AdminReplacementScript(
                 source: verified.app, destination: target,
@@ -725,7 +777,7 @@ public final class OnePercentUpdater {
                 backup: target.deletingLastPathComponent()
                     .appendingPathComponent(".\(UpdateReplacement.fittingName(target.lastPathComponent)).old-\(token)"),
                 identity: verified.identity, requirement: requirement)
-            script.installedValues = UpdateDecision.installedValues(at: target, configuration: configuration)
+            script.installedValues = compared.values
             if let notice = try environment.adminReplace(script), !notice.isEmpty {
                 onePercentLog.notice("administrator replacement: \(notice, privacy: .private)")
             }
@@ -738,7 +790,7 @@ public final class OnePercentUpdater {
     /// to be reopened, so what is on disk counts as installed (``installedThisRun``).
     private func alreadyReplaced(at target: URL, by update: AvailableUpdate) -> Bool {
         let scheme = configuration.versionScheme
-        guard let onDisk = UpdateDecision.installedVersion(at: target, configuration: configuration), let build = onDisk.build,
+        guard let onDisk = UpdateDecision.installedApp(at: target, configuration: configuration), let build = onDisk.build,
               scheme.isNewer(onDisk.version, than: effectiveInstalledVersion) else { return false }
         installedRelease = (onDisk.version, build)
         return !scheme.isNewer(update.version, than: onDisk.version)
@@ -813,6 +865,8 @@ extension OnePercentUpdater {
     struct Environment {
         var currentVersion: @MainActor (OnePercentConfiguration) -> String
         var currentBuild: @MainActor () -> String?
+        /// The running app's own bundle ID, read from memory — not from whatever is at its path now.
+        var currentIdentifier: @MainActor () -> String?
         var runningBundleURL: @MainActor () -> URL
         var applicationsDirectory: String
         var temporaryDirectory: URL
@@ -830,6 +884,7 @@ extension OnePercentUpdater {
             Environment(
                 currentVersion: { UpdateDecision.runningVersion(info: Bundle.main.infoDictionary, configuration: $0) },
                 currentBuild: { Bundle.main.infoDictionary?["CFBundleVersion"] as? String },
+                currentIdentifier: { Bundle.main.bundleIdentifier },
                 runningBundleURL: { Bundle.main.bundleURL },
                 applicationsDirectory: "/Applications",
                 temporaryDirectory: FileManager.default.temporaryDirectory,

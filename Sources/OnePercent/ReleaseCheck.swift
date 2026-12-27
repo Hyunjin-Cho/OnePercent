@@ -17,7 +17,11 @@ public enum OnePercentReleaseCheck {
         public let bundleVersion: String?
         public let build: String?
         /// The app's `LSMinimumSystemVersion`, if it has one — Macs below it will not be offered this version (#33).
+        /// What the app really needs can be higher: see ``requiredSystemVersions``.
         public let minimumSystemVersion: String?
+        /// The macOS a Mac needs for this version, by processor (`arm64`, `x86_64`): the highest of what Info.plist and the
+        /// executable ask for, as apps with OnePercent 0.2.3 or later judge it. Empty when the executable could not be read.
+        public let requiredSystemVersions: [String: String]
         /// The processors the app's executable has code for (`arm64`, `x86_64`). Empty when it could not be read.
         public let architectures: [String]
         /// The release tag that was checked — for ``checkPublished(configuration:checkSignature:previousVersion:previousBuild:)``
@@ -25,12 +29,14 @@ public enum OnePercentReleaseCheck {
         public let tag: String?
 
         init(problems: [String], warnings: [String] = [], bundleVersion: String? = nil, build: String? = nil,
-             minimumSystemVersion: String? = nil, architectures: [String] = [], tag: String? = nil) {
+             minimumSystemVersion: String? = nil, requiredSystemVersions: [String: String] = [:], architectures: [String] = [],
+             tag: String? = nil) {
             self.problems = problems
             self.warnings = warnings
             self.bundleVersion = bundleVersion
             self.build = build
             self.minimumSystemVersion = minimumSystemVersion
+            self.requiredSystemVersions = requiredSystemVersions
             self.architectures = architectures
             self.tag = tag
         }
@@ -79,6 +85,14 @@ public enum OnePercentReleaseCheck {
                                 + "\(UpdateArchive.oldMaxDirectoryBytes) and refuse this ZIP")
             }
         }
+        // 2026-12-28 (#59): 앱이 목록에 없는 호스트에 묻거나 받는 일은 없다 — ZIP 이 멀쩡해도 업데이트가 안 된다.
+        for address in ["https://api.github.com", "https://github.com"] where !isAllowed(address, configuration) {
+            problems.append("allowedHosts does not allow \(address.dropFirst(8)), so apps can never find or download a release")
+        }
+        if !isAllowed("https://release-assets.githubusercontent.com", configuration) {
+            warnings.append("allowedHosts does not allow release-assets.githubusercontent.com, where GitHub sent downloads when this was written — "
+                            + "apps may report redirectBlocked (*.githubusercontent.com covers GitHub's download hosts)")
+        }
         // 앱은 이 크기를 넘는 자산을 안내하지도(selectAsset) 받지도(download) 않는다 — 올리기 전에 같은 상한으로 본다.
         if let size = (try? FileManager.default.attributesOfItem(atPath: zip.path))?[.size] as? Int, size > configuration.limits.maxAssetBytes {
             problems.append("the ZIP is \(size) bytes, over the download limit (limits.maxAssetBytes = \(configuration.limits.maxAssetBytes))")
@@ -108,6 +122,9 @@ public enum OnePercentReleaseCheck {
                 problems.append("CFBundleVersion \"\(verified.identity.build)\" is not a build number (one to four dot-separated numbers) — "
                                 + "apps on this version would refuse every later update (verificationFailed: buildUnreadable)")
             }
+            if ExecutablePart.hasWideHeader(app: verified.app) {
+                problems.append("the executable has a 64-bit universal header, which macOS does not open — join its parts with lipo without -fat64")
+            }
             let minimum = (info?["LSMinimumSystemVersion"] as? String)?.trimmingCharacters(in: .whitespaces)
             // 2026-11-24 (#50, 0.2.0 리뷰): 없으면 어떤 Mac 도 이 버전을 거부하지 않는다 — 손으로 조립한 앱이 빠뜨리기 쉽다.
             if minimum.flatMap(Compatibility.parseVersion) == nil {
@@ -116,7 +133,7 @@ public enum OnePercentReleaseCheck {
             }
             warnings += minimumSystemWarnings(info: info, app: verified.app)
             return Report(problems: problems, warnings: warnings, bundleVersion: verified.publicVersion, build: verified.identity.build,
-                          minimumSystemVersion: minimum,
+                          minimumSystemVersion: minimum, requiredSystemVersions: requiredSystemVersions(info: info, app: verified.app),
                           architectures: architectures, tag: tag)
         } catch let error as OnePercentError {
             // 2026-11-24 (#35): 앱 화면과 같은 코드를 붙인다 — 개발자가 사용자 캡처의 코드와 바로 맞춰 볼 수 있게.
@@ -128,6 +145,19 @@ public enum OnePercentReleaseCheck {
 
     /// The message and code apps show for `error`.
     private static func text(_ error: OnePercentError) -> String { "\(error.message(L10n.current)) (\(error.diagnosticCode))" }
+
+    private static func isAllowed(_ address: String, _ configuration: OnePercentConfiguration) -> Bool {
+        URL(string: address).map { ReleaseDecision.isAllowedURL($0, hosts: configuration.allowedHosts) } ?? false
+    }
+
+    /// What each processor's Macs need, by the rule users' Macs apply (``Compatibility/requirement(info:parts:runnable:)``).
+    /// 2026-12-28 (#59): 결과에는 Info.plist 값만 나와서, 실행 파일이 15.0 을 요구해도 "14.0 이상"이라고 안내했다.
+    static func requiredSystemVersions(info: [String: Any]?, app: URL) -> [String: String] {
+        let parts = ExecutablePart.read(app: app)
+        return parts.reduce(into: [:]) { needs, part in
+            needs[architectureName(part.architecture)] = Compatibility.requirement(info: info, parts: parts, runnable: [part.architecture])?.text
+        }
+    }
 
     /// One warning per processor whose code needs a newer macOS than `LSMinimumSystemVersion` says.
     /// 2026-12-27 (#57): 둘이 다르면 그 사이의 Mac 에서는 macOS 가 앱을 열지 않는다(-10825, macOS 27.2.1 실측).
@@ -191,6 +221,10 @@ public enum OnePercentReleaseCheck {
         guard let named = release.assets.first(where: { $0.name == wanted }) else {
             let names = release.assets.map(\.name)
             return prefix + "no asset named \(wanted)" + (names.isEmpty ? " — it has no assets" : " — it has \(names.joined(separator: ", "))")
+        }
+        // 2026-12-28 (#59): 허용 목록 문제를 "저장소 경로가 아님"이라고 안내했다 — selectAsset 과 같은 순서로 따로 본다.
+        if !ReleaseDecision.isAllowedURL(named.downloadURL, hosts: configuration.allowedHosts) {
+            return prefix + "allowedHosts does not allow \(ReleaseDecision.display(named.downloadURL.absoluteString)), where GitHub has \(wanted)"
         }
         if named.size > configuration.limits.maxAssetBytes {
             return prefix + "\(wanted) is \(named.size) bytes, over the download limit (limits.maxAssetBytes = \(configuration.limits.maxAssetBytes))"

@@ -250,7 +250,7 @@ enum FakeExecutable {
         let seen = try await Task.detached {
             try UpdateReplacement.whileReplacing(app) { () -> String? in
                 log.add("second in")
-                return UpdateDecision.installedVersion(at: app, configuration: Fixture.configuration())?.version
+                return UpdateDecision.installedApp(at: app, configuration: Fixture.configuration())?.version
             }
         }.value
         try await first.value
@@ -421,6 +421,7 @@ extension NetworkTests {
         await updater.installAvailableUpdate()
         #expect(updater.lastError == .assetNotReady("1.1") && !updater.presentation.showsInstallButton && !h.make().presentation.showsInstallButton)
         serve(release)
+        h.now.addTimeInterval(3600)
         await updater.checkNow(userInitiated: false)
         await updater.installAvailableUpdate()
         #expect(version(onDisk: release.installed) == "1.1/2", "found again at the next hourly tick")
@@ -516,7 +517,9 @@ extension NetworkTests {
             defer { try? FileManager.default.removeItem(at: release.root) }
             try Fixture.makeApp(release.installed, version: "1.0", build: "1", marker: "old", extraInfo: ["CFBundleIdentifier": "com.example.testapp.debug"])
             serve(release)
-            let updater = harness(release).make()
+            let h = harness(release)
+            h.identifier = "com.example.testapp.debug"   // 2026-12-28 (#59): 실행 중인 앱의 ID — 디스크가 아니라 여기서 읽는다
+            let updater = h.make()
             await updater.checkNow()
             var calls = 0
             updater.installGuard = {

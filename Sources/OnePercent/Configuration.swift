@@ -192,10 +192,12 @@ public struct OnePercentConfiguration: Sendable {
             && identifier.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
     }
 
-    /// A single file name: no `/`, NUL, newline, leading `.` or `..`.
+    /// A single file name: no `/`, `\`, NUL, newline, leading `.` or `..`.
+    /// 2026-12-28 (#59): `\` 는 여기서 통과하고 ZIP 검사(`UpdateArchive.isInsideApp`)에서 늘 거부됐다. 바이트로 본다 — 글자 단위로는
+    /// `\r\n` 이나 결합 문자가 붙은 `/` 가 다른 한 글자로 읽혀 지나갔다.
     static func isValidAppName(_ name: String) -> Bool {
         !name.isEmpty && name.count <= 200 && !name.hasPrefix(".")
-            && !name.contains("/") && !name.contains("\0") && !name.contains("\n") && !name.contains("\r")
+            && !name.utf8.contains { $0 == 0x2F || $0 == 0x5C || $0 == 0 || $0 == 0x0A || $0 == 0x0D }
     }
 
     /// Why apps could never pick an asset with this name, or `nil` when they can. The updater, the check before uploading and
@@ -221,7 +223,8 @@ public enum CheckSchedule: Sendable, Equatable {
     /// Once every 24 hours.
     case daily
     /// Once every given number of seconds. Anything under an hour — also zero or less — counts as one hour. With `.infinity`
-    /// only the very first check runs; use ``manual`` for no background checks at all.
+    /// only the very first check runs — again every hour until one succeeds, or while a newer release still lacks its ZIP. Use
+    /// ``manual`` for no background checks at all.
     case every(TimeInterval)
     /// Never in the background. Only ``OnePercentUpdater/checkNow(userInitiated:showNotice:)`` asks.
     case manual

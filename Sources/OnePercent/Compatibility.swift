@@ -76,6 +76,9 @@ enum Compatibility {
            !isAtLeast(system.version, required.version) {
             return .requiresNewerSystem(version: version, minimum: required.text, running: system.versionText)
         }
+        // 2026-12-28 (#59): 실측(macOS 27.2.1) — 헤더가 64비트 fat 인 실행 파일은 서명 검사를 통과하고 `Bundle` 은 프로세서 목록을 주지 않는데,
+        // 맞는 프로세서가 들어 있어도 macOS 가 열지 못한다("exec format error"). 바꿔 끼우면 앱이 안 열린다.
+        if ExecutablePart.hasWideHeader(app: app) { return .unsupportedProcessor(version: version) }
         if let architectures = system.architectures(app), !architectures.isEmpty,
            system.runnableArchitectures.isDisjoint(with: architectures) {
             return .unsupportedProcessor(version: version)
@@ -116,10 +119,19 @@ struct ExecutablePart: Equatable, Sendable {
     let architecture: Int
     let minimumSystem: [Int]?
 
-    static func read(app: URL) -> [ExecutablePart] {
+    static func read(app: URL) -> [ExecutablePart] { executable(of: app).map { read(file: $0) } ?? [] }
+
+    /// The app's executable starts with the 64-bit universal header (`lipo -fat64`). macOS opens only the ordinary one.
+    static func hasWideHeader(app: URL) -> Bool {
+        guard let file = executable(of: app), let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 4)) == Data([0xca, 0xfe, 0xba, 0xbf])   // FAT_MAGIC_64
+    }
+
+    private static func executable(of app: URL) -> URL? {
         let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
-        guard let name = info?["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/") else { return [] }
-        return read(file: app.appendingPathComponent("Contents/MacOS").appendingPathComponent(name))
+        guard let name = info?["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/") else { return nil }
+        return app.appendingPathComponent("Contents/MacOS").appendingPathComponent(name)
     }
 
     /// Reads headers only. Anything unexpected ends the reading — what was read so far counts.

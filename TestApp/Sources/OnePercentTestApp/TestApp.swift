@@ -3,7 +3,8 @@
 // It can be driven by hand (buttons) or with launch arguments, so most cases run without anyone at the keyboard:
 //   --auto-install         check, then install if an update is there
 //   --check-only           check and log the result
-//   --cancel-at 0.3        while downloading, press Cancel once the download passes 30 %
+//   --cancel-at 0.3        while downloading, press Cancel once the download passes 30 %. If the download ends before that,
+//                          nothing is installed and the log says that the run does not count.
 //   --allow-admin          allow the administrator-password install for this run
 // Every step goes to ~/Library/Logs/OnePercentTestApp.log (one line each: time, process, version, event).
 //
@@ -95,25 +96,38 @@ enum Probe {
         log("\(step): phase=\(describe(updater.phase)) latest=\(updater.latestVersion ?? "nil") installButton=\(updater.presentation.showsInstallButton)\(error)")
     }
 
+    /// Set until Cancel has been pressed for `--cancel-at`.
+    static var cancelAt = value("--cancel-at").flatMap(Double.init)
+    static var lastLogged = ""
+
     /// Logs every phase change (download progress in steps of 10 %) and presses Cancel for `--cancel-at`.
+    /// 2026-12-28 (#59): 20 ms 마다 들여다보는 방식이라, 짧은 내려받기는 그 사이에 끝나 진짜로 설치됐다. 이제 단계가 바뀔 때마다 보고,
+    /// 그래도 취소를 못 눌렀으면 바꾸기 직전에 `installGuard` 가 막는다.
     static func watch() {
-        Task {
-            var last = ""
-            var cancelAt = value("--cancel-at").flatMap(Double.init)
-            while true {
-                var now = describe(updater.phase)
-                if case .downloading(let fraction?) = updater.phase {
-                    now = "downloading \(Int(fraction * 10) * 10)%"
-                    if let threshold = cancelAt, fraction >= threshold {
-                        cancelAt = nil
-                        log("cancel pressed at \(Int(fraction * 100))%")
-                        updater.cancel()
-                    }
-                }
-                if now != last { log("phase \(now)"); last = now }
-                try? await Task.sleep(for: .milliseconds(20))
+        updater.installGuard = {
+            guard cancelAt != nil else { return nil }
+            switch updater.phase {
+            case .verifying, .installing:
+                log("cancel-at missed: the download ended first — this run does not count, nothing is installed")
+                return "--cancel-at was not reached during the download"
+            default: return nil   // asked before the download
             }
         }
+        observePhase()
+    }
+
+    static func observePhase() {
+        let phase = withObservationTracking { updater.phase } onChange: { Task { @MainActor in observePhase() } }
+        var now = describe(phase)
+        if case .downloading(let fraction?) = phase {
+            now = "downloading \(Int(fraction * 10) * 10)%"
+            if let threshold = cancelAt, fraction >= threshold {
+                cancelAt = nil
+                log("cancel pressed at \(Int(fraction * 100))%")
+                updater.cancel()
+            }
+        }
+        if now != lastLogged { lastLogged = now; log("phase \(now)") }
     }
 }
 

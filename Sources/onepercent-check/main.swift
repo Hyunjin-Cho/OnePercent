@@ -33,7 +33,7 @@ If your app changes these settings, pass the same values so the check matches us
   --no-build-increase           requireBuildIncrease = false
   --max-asset-mb N              limits.maxAssetBytes (default 500)
   --max-metadata-kb N           limits.maxMetadataBytes (default 2048; used with --published)
-  --allowed-hosts A,B           allowedHosts (default GitHub's; used with --published)
+  --allowed-hosts A,B           allowedHosts (default GitHub's)
   --max-entries N               limits.archive.entries (default 50000)
   --max-unpacked-mb N           limits.archive.bytes (default 2048)
   --unpack-seconds N            limits.archive.seconds (default 300)
@@ -129,8 +129,14 @@ if report.problems.isEmpty {
         for check in skipped { print("  Not checked: \(check)") }
     }
     let processors = report.architectures.isEmpty ? "unreadable" : report.architectures.joined(separator: ", ")
-    print("  Needs macOS \(report.minimumSystemVersion.map { "\($0) or later" } ?? "— (no LSMinimumSystemVersion)") · processors: \(processors)")
-    print("  Apps with OnePercent 0.2.0 or later do not install it on a Mac below that macOS or without one of those processors.")
+    // 2026-12-28 (#59): 실제로 필요한 macOS(실행 파일까지 본 값)와 Info.plist 에 적힌 값을 나눠 적는다.
+    let needed = report.requiredSystemVersions, declared = report.minimumSystemVersion
+    let lowest = Set(needed.values).count > 1
+        ? needed.sorted { $0.key < $1.key }.map { "\($0.value) or later on \($0.key)" }.joined(separator: ", ")
+        : (needed.values.first ?? declared).map { "\($0) or later" } ?? "— (not stated)"
+    print("  Needs macOS \(lowest) · LSMinimumSystemVersion: \(declared ?? "none") · processors: \(processors)")
+    print("  Apps do not install it on a Mac below that macOS or without one of those processors (OnePercent 0.2.3 or later;")
+    print("  0.2.0 to 0.2.2 go by LSMinimumSystemVersion alone).")
     exit(0)
 }
 for problem in report.problems { print("✗ \(problem)") }
