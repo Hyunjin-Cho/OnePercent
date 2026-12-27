@@ -338,6 +338,9 @@ public final class OnePercentUpdater {
     public func startAutomaticChecks() {
         guard timer == nil, !suspended else { return }
         wasScheduled = true
+        if case .every(let interval) = configuration.schedule, !interval.isFinite || interval <= 0 {
+            onePercentLog.error("schedule .every(\(interval, privacy: .public)) is not a usable interval — see CheckSchedule.every")
+        }
         firstCheck = Task { [weak self] in
             try? await Task.sleep(for: self?.environment.firstCheckDelay ?? .seconds(15))
             guard !Task.isCancelled else { return }
@@ -419,7 +422,7 @@ public final class OnePercentUpdater {
     ///   - showNotice: Call ``onUpdateAvailable`` for a found update. Pass `false` when the result is shown in place
     ///     (a settings screen); the version then also counts as announced so no popup repeats it later.
     public func checkNow(userInitiated: Bool = true, showNotice: Bool = true) async {
-        guard activeCheck == nil, !busy, !suspended else { return }
+        guard activeCheck == nil, !busy, !suspended, !installing else { return }
         // 2026-11-22 (#22): 앱의 다른 작업이 작업권을 쥐고 있을 때, 사용자가 누른 확인은 말없이 끝내지 않는다 —
         // 설치 버튼과 같은 "다른 작업 중"을 남긴다(예전엔 아무 표시 없이 돌아와 버튼이 고장 난 것처럼 보였다). 자동 확인은 조용히 넘어간다.
         if gate.operation != nil {
@@ -634,10 +637,11 @@ public final class OnePercentUpdater {
             lastError = .verificationFailed([.versionNotHigher])
             return
         }
+        let installedIdentifier = UpdateDecision.installedIdentifier(at: target)
         let workDir = environment.temporaryDirectory.appendingPathComponent(workPrefix + UUID().uuidString, isDirectory: true)
         var placedBuild: String?
         var failure: Error?
-        do { placedBuild = try await place(update, at: target, workDir: workDir) } catch { failure = error }
+        do { placedBuild = try await place(update, at: target, installedIdentifier: installedIdentifier, workDir: workDir) } catch { failure = error }
         // 재실행은 앱을 끝내므로 그 전에 지운다(2026-11-07 하늘키보드 #176 F-7).
         // 2026-12-27 (#57): 큰 앱(파일 5만 개)은 지우는 데 3.7초가 걸렸다 — 메인 액터 밖에서 지우고 기다린다.
         await Task.detached(priority: .userInitiated) { try? FileManager.default.removeItem(at: workDir) }.value
@@ -668,7 +672,7 @@ public final class OnePercentUpdater {
     }
 
     /// Downloads, verifies and puts `update` in place of `target`. Returns the build that was placed.
-    private func place(_ update: AvailableUpdate, at target: URL, workDir: URL) async throws -> String {
+    private func place(_ update: AvailableUpdate, at target: URL, installedIdentifier: String?, workDir: URL) async throws -> String {
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         let workLock = try UpdateReplacement.lockDirectory(workDir)
         defer { try? workLock.close() }
@@ -707,8 +711,8 @@ public final class OnePercentUpdater {
             try await Task.detached(priority: .userInitiated) {
                 try UpdateReplacement.replaceAtomically(destination: target, with: verified, requirement: requirement, verifyCopy: verifyCopy,
                                                         beforeSwap: {
-                    try UpdateDecision.requireNewer(than: $0, version: verified.publicVersion, build: verified.identity.build,
-                                                    configuration: configuration)
+                    try UpdateDecision.requireNewer(than: $0, alsoKnownAs: installedIdentifier, version: verified.publicVersion,
+                                                    build: verified.identity.build, configuration: configuration)
                 })
             }.value
         case .adminPrompt:

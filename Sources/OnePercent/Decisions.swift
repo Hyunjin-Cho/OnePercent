@@ -40,7 +40,9 @@ enum UpdateDecision {
         case .monthly: return lastCheck < startOfMonth(containing: now, calendar: calendar)
         case .weekly: return now.timeIntervalSince(lastCheck) >= 7 * 24 * 60 * 60 - scheduleSlack
         case .daily: return now.timeIntervalSince(lastCheck) >= 24 * 60 * 60 - scheduleSlack
-        case .every(let interval): return now.timeIntervalSince(lastCheck) >= max(interval, minimumInterval) - scheduleSlack
+        case .every(let interval):
+            // 2026-12-27 (#57): 숫자가 아닌 값(NaN)은 어떤 비교도 거짓이라 자동 확인이 말없이 멈췄다 — 가장 짧은 간격으로 본다.
+            return now.timeIntervalSince(lastCheck) >= (interval > minimumInterval ? interval : minimumInterval) - scheduleSlack
         case .manual: return false
         }
     }
@@ -88,20 +90,29 @@ enum UpdateDecision {
         return buildScheme.isNewer(newBuild, than: currentBuild) ? nil : .buildNotHigher
     }
 
-    /// The app at `url` as it is on disk now, or `nil` when it cannot be read. Another running copy, or the user, may have
-    /// replaced it since this copy started.
-    static func installedVersion(at url: URL, configuration: OnePercentConfiguration) -> (version: String, build: String?)? {
-        // NSDictionary(contentsOf:) reads the file itself; Bundle would answer from its cache.
-        guard let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any],
-              info["CFBundleIdentifier"] as? String == configuration.bundleIdentifier,
+    /// NSDictionary(contentsOf:) reads the file itself; Bundle would answer from its cache.
+    private static func info(at url: URL) -> [String: Any]? {
+        NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+    }
+
+    static func installedIdentifier(at url: URL) -> String? { info(at: url)?["CFBundleIdentifier"] as? String }
+
+    /// The app at `url` as it is on disk now, or `nil` when it cannot be read or is another app. Another running copy, or the
+    /// user, may have replaced it since this copy started.
+    /// `alsoKnownAs`: the bundle ID the app had when the install began — a debug build may use its own.
+    static func installedVersion(at url: URL, configuration: OnePercentConfiguration, alsoKnownAs other: String? = nil)
+        -> (version: String, build: String?)? {
+        guard let info = info(at: url), let identifier = info["CFBundleIdentifier"] as? String,
+              identifier == configuration.bundleIdentifier || identifier == other,
               let version = bundleVersion(info: info, configuration: configuration) else { return nil }
         return (version, info["CFBundleVersion"] as? String)
     }
 
     /// Asked right before replacing the app at `installed`: is the new version still newer than what is on disk **now**?
     /// 2026-12-27 (#57): 실행 중인 앱의 버전하고만 견줘, 같은 앱이 두 개 떠 있으면 나중 설치가 먼저 깔린 새 버전을 되돌렸다.
-    static func requireNewer(than installed: URL, version: String, build: String, configuration: OnePercentConfiguration) throws {
-        guard let onDisk = installedVersion(at: installed, configuration: configuration) else {
+    static func requireNewer(than installed: URL, alsoKnownAs other: String? = nil, version: String, build: String,
+                             configuration: OnePercentConfiguration) throws {
+        guard let onDisk = installedVersion(at: installed, configuration: configuration, alsoKnownAs: other) else {
             throw OnePercentError.replaceFailed("the installed item is not this app, or its version cannot be read")
         }
         if let problem = increaseProblem(currentVersion: onDisk.version, currentBuild: onDisk.build, newVersion: version, newBuild: build,
@@ -112,7 +123,7 @@ enum UpdateDecision {
 
     /// The Info.plist values that tell which version is installed, for the administrator script to compare again as root.
     static func installedValues(at url: URL, configuration: OnePercentConfiguration) -> [String: String] {
-        let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+        let info = info(at: url)
         let keys = ["CFBundleShortVersionString", "CFBundleVersion", configuration.versionSuffixInfoKey].compactMap { $0 }
         return keys.reduce(into: [:]) { values, key in
             // Only names PlistBuddy takes as they are.

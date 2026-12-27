@@ -160,14 +160,10 @@ public struct OnePercentConfiguration: Sendable {
             list.append("allowedHosts entry \"\(bad)\" must be a lowercase host name, or *. and a name with at least two labels")
         }
         if limits.maxAssetBytes <= 0 || limits.maxMetadataBytes <= 0 { list.append("limits must be positive") }
-        // 2026-12-27 (#57): 0·음수·무한대는 여기서 알린다. 예전엔 통과해서, 받은 뒤에 늘 거부되거나 자동 확인이 말없이 멈췄다.
+        // 2026-12-27 (#57): 0·음수는 여기서 알린다. 예전엔 통과해서, 받은 뒤에 늘 거부됐다. 무한대 초(제한 없음)는 예전처럼 된다.
+        // 확인 간격은 여기서 막지 않는다 — 간격 하나 때문에 [지금 확인]과 설치까지 막히면, 이미 나간 앱을 고칠 길이 없다(배포 전 리뷰).
         let archive = limits.archive
-        if archive.entries <= 0 || archive.bytes == 0 || !archive.seconds.isFinite || archive.seconds <= 0 {
-            list.append("limits.archive must be positive")
-        }
-        if case .every(let interval) = schedule, !interval.isFinite || interval <= 0 {
-            list.append("schedule .every needs a positive number of seconds")
-        }
+        if archive.entries <= 0 || archive.bytes == 0 || !(archive.seconds > 0) { list.append("limits.archive must be positive") }
         return list
     }
 
@@ -224,7 +220,8 @@ public enum CheckSchedule: Sendable, Equatable {
     case weekly
     /// Once every 24 hours.
     case daily
-    /// Once every given number of seconds (at least one hour).
+    /// Once every given number of seconds. Anything under an hour — also zero or less — counts as one hour. With `.infinity`
+    /// only the very first check runs; use ``manual`` for no background checks at all.
     case every(TimeInterval)
     /// Never in the background. Only ``OnePercentUpdater/checkNow(userInitiated:showNotice:)`` asks.
     case manual

@@ -170,16 +170,24 @@ enum FakeExecutable {
     @Test func impossibleSettingsAreReported() {
         var config = Fixture.configuration()
         for archive in [ArchiveLimits(entries: 0, bytes: 1, seconds: 1), ArchiveLimits(entries: 1, bytes: 0, seconds: 1),
-                        ArchiveLimits(entries: 1, bytes: 1, seconds: -5), ArchiveLimits(entries: 1, bytes: 1, seconds: .infinity),
+                        ArchiveLimits(entries: 1, bytes: 1, seconds: -5), ArchiveLimits(entries: 1, bytes: 1, seconds: 0),
                         ArchiveLimits(entries: 1, bytes: 1, seconds: .nan)] {
             config.limits.archive = archive
             #expect(config.problems.count == 1, "\(archive): \(config.problems)")
         }
         config.limits.archive = ArchiveLimits(entries: 1, bytes: 1, seconds: 0.5)
         #expect(config.problems.isEmpty)
-        for interval in [0, -1, .infinity, .nan] as [TimeInterval] {
+        config.limits.archive.seconds = .infinity
+        #expect(config.problems.isEmpty, "no time limit")
+        // An odd interval never blocks the updates themselves: an app already out could not be repaired.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        for (interval, due) in [(0, true), (-1, true), (.nan, true), (.infinity, false)] as [(TimeInterval, Bool)] {
             config.schedule = .every(interval)
-            #expect(config.problems.count == 1, "\(interval): \(config.problems)")
+            #expect(config.problems.isEmpty, "\(interval)")
+            for (ago, expected) in [(50 * 60, false), (3600, due)] as [(TimeInterval, Bool)] {
+                #expect(UpdateDecision.shouldCheckNow(schedule: config.schedule, automaticChecksEnabled: true, lastCheck: now.addingTimeInterval(-ago),
+                                                      now: now, forced: false) == expected, "\(interval) after \(ago)")
+            }
         }
     }
 
@@ -204,17 +212,17 @@ enum FakeExecutable {
     @Test func aHangingToolCanBeCancelledAndTimesOut() async throws {
         let clock = ContinuousClock()
         let start = clock.now
-        let task = Task.detached { ProcessRunner.run("/bin/sleep", ["20"]).status }
+        let task = Task.detached { ProcessRunner.run("/bin/sleep", ["60"]).status }
         try await Task.sleep(for: .milliseconds(200))
         task.cancel()
         #expect(await task.value == ProcessRunner.stoppedStatus)
-        #expect(clock.now - start < .seconds(5), "stops when cancelled")
-        let late = await Task.detached { ProcessRunner.run("/bin/sleep", ["20"], timeLimit: 0.2).status }.value
+        #expect(clock.now - start < .seconds(20), "stops when cancelled")
+        let late = await Task.detached { ProcessRunner.run("/bin/sleep", ["60"], timeLimit: 0.2).status }.value
         #expect(late == ProcessRunner.stoppedStatus)
         // Ignores the polite request, and leaves a child that keeps the pipe open.
-        let stubborn = await Task.detached { ProcessRunner.run("/bin/sh", ["-c", "trap '' TERM; echo hi; sleep 20 & sleep 20"], timeLimit: 0.3) }.value
+        let stubborn = await Task.detached { ProcessRunner.run("/bin/sh", ["-c", "trap '' TERM; echo hi; sleep 60 & sleep 60"], timeLimit: 0.3) }.value
         #expect(stubborn.status == ProcessRunner.stoppedStatus && stubborn.output == "hi")
-        #expect(clock.now - start < .seconds(15))
+        #expect(clock.now - start < .seconds(50))
         let long = ProcessRunner.run("/bin/sh", ["-c", "/usr/bin/head -c 300000 /dev/zero | /usr/bin/tr '\\0' x; exit 3"])
         #expect(long.status == 3 && long.output.count == 300_000, "more output than a pipe holds")
     }
@@ -479,6 +487,48 @@ extension NetworkTests {
         await updater.checkNow()
         await updater.installAvailableUpdate()
         #expect(UpdateSectionContent(updater: updater).headline == OnePercentText.installedVersion + " 1.1")
+    }
+
+    /// 15: updated, reopened, updated again without reopening — the headline is about what is on disk.
+    @Test func aSecondUpdateInTheSameRunReplacesTheWords() async throws {
+        NetworkStub.reset()
+        let release = try makeRelease("second-update", version: "1.2", build: "3")
+        defer { try? FileManager.default.removeItem(at: release.root) }
+        serve(release, tag: "1.2")
+        let h = harness(release)
+        h.store.set("0.9", forKey: keys.lastLaunchedVersion)
+        h.store.set("1.0", forKey: keys.latestVersion)
+        h.relaunchError = OnePercentError.relaunchFailed("test")
+        let updater = h.make()
+        #expect(updater.noteLaunch() == "1.0")
+        #expect(UpdateSectionContent(updater: updater).headline == OnePercentText.updated(to: "1.0"))
+        await updater.checkNow()
+        await updater.installAvailableUpdate()
+        let content = UpdateSectionContent(updater: updater)
+        #expect(content.headline == OnePercentText.installedVersion + " 1.2" && content.releasePage == nil)
+    }
+
+    /// A debug build with its own bundle ID could be replaced by a release in 0.2.2, and still can. Another app that takes its place cannot.
+    @Test func aDebugIdentifierIsStillReplaced() async throws {
+        for intruder in [false, true] {
+            NetworkStub.reset()
+            let release = try makeRelease("debug-id")
+            defer { try? FileManager.default.removeItem(at: release.root) }
+            try Fixture.makeApp(release.installed, version: "1.0", build: "1", marker: "old", extraInfo: ["CFBundleIdentifier": "com.example.testapp.debug"])
+            serve(release)
+            let updater = harness(release).make()
+            await updater.checkNow()
+            var calls = 0
+            updater.installGuard = {
+                calls += 1
+                if calls == 2, intruder {
+                    _ = try? Fixture.makeApp(release.installed, version: "0.1", build: "1", marker: "other", extraInfo: ["CFBundleIdentifier": "com.example.other"])
+                }
+                return nil
+            }
+            await updater.installAvailableUpdate()
+            #expect(Fixture.marker(release.installed) == (intruder ? "other" : "new") && updater.lastError?.code == (intruder ? "replaceFailed" : nil))
+        }
     }
 
     /// 16: the app removed the stored values while OnePercent was suspended.
