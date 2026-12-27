@@ -73,10 +73,13 @@ enum ProcessRunner {
     static let stoppedStatus: Int32 = -2
     /// The status when the tool could not be started.
     static let notStartedStatus: Int32 = -1
+    /// The status when something else ended the tool (a signal).
+    static let killedStatus: Int32 = -3
 
     /// Runs a tool whose exit status is a verdict: 0 is yes, anything else is no. Throws when there was no verdict — the tool
-    /// did not start, was cancelled, or took too long.
+    /// did not start, was cancelled, was killed, or took too long.
     /// 2026-12-28 (#59): 제한 시간에 걸려 멈춘 것도 "서명이 잘못됨"·"공증 거절"로 기록돼, 진단 코드로 둘을 구별할 수 없었다.
+    /// `spctl` 의 1(작업 실패)은 거절로 둔다 — 실측(macOS 27.2.1): 봉인이나 서명이 깨진 앱에도 3이 아니라 1을 낸다.
     static func accepts(_ executable: String, _ arguments: [String], timeLimit: TimeInterval = 5 * 60) throws -> Bool {
         let result = run(executable, arguments, timeLimit: timeLimit)
         let name = (executable as NSString).lastPathComponent
@@ -86,6 +89,8 @@ enum ProcessRunner {
             throw OnePercentError.replaceFailed("\(name) did not finish within \(Int(timeLimit.rounded(.up))) seconds, so the check has no result")
         case notStartedStatus:
             throw OnePercentError.replaceFailed("\(name) could not be started: \(result.output)")
+        case killedStatus:
+            throw OnePercentError.replaceFailed("\(name) was ended before it finished, so the check has no result")
         default: return result.status == 0
         }
     }
@@ -111,7 +116,7 @@ enum ProcessRunner {
             onePercentLog.error("stopped \(executable, privacy: .public): \(late ? "took too long" : "cancelled", privacy: .public)")
             return (stoppedStatus, output.text(waitingUpTo: 0.2))
         }
-        return (task.terminationStatus, output.text(waitingUpTo: 2))
+        return (task.terminationReason == .uncaughtSignal ? killedStatus : task.terminationStatus, output.text(waitingUpTo: 2))
     }
 
     /// Ends `task`: politely first, for certain a second later.
@@ -199,13 +204,18 @@ enum UpdateVerifier {
         var failures: [VerificationFailure] = []
         if info?["CFBundleIdentifier"] as? String != configuration.bundleIdentifier { failures.append(.bundleIdentifierMismatch) }
         // 2026-11-20 (리뷰 P2-3): 검사 사이마다 취소를 본다 — 서명·공증 검사는 수 초씩 걸린다.
-        try Task.checkCancellation()
-        if try !checks.signedByTeam(app, requirement) { failures.append(.notSignedByTeam) }
-        try Task.checkCancellation()
-        if try !checks.codesignValid(app, requirement) { failures.append(.codeSignatureInvalid) }
-        try Task.checkCancellation()
-        if try !checks.notarizationAccepted(app) { failures.append(.notarizationRejected) }
-        try Task.checkCancellation()
+        do {
+            try Task.checkCancellation()
+            if try !checks.signedByTeam(app, requirement) { failures.append(.notSignedByTeam) }
+            try Task.checkCancellation()
+            if try !checks.codesignValid(app, requirement) { failures.append(.codeSignatureInvalid) }
+            try Task.checkCancellation()
+            if try !checks.notarizationAccepted(app) { failures.append(.notarizationRejected) }
+            try Task.checkCancellation()
+        } catch is OnePercentError where !failures.isEmpty {
+            // A later check without a result does not hide what is already known to be wrong. (A cancel still ends as a cancel.)
+            throw OnePercentError.verificationFailed(failures)
+        }
         if input.checkIncrease, let problem = UpdateDecision.increaseProblem(
             currentVersion: input.currentVersion, currentBuild: input.currentBuild,
             newVersion: bundleVersion, newBuild: build, configuration: configuration) {

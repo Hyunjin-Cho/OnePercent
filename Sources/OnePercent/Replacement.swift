@@ -419,7 +419,7 @@ struct AdminReplacementScript {
         case .placeAndRestoreFailed:
             .replaceRecoveryFailed(reason: message, backupPath: backup.path, destinationPath: destination.path)
         case .backupMismatch: .replaceFailed(displacedItem(at: backup.path))
-        case .displacedInStaging: .replaceFailed(displacedItem(at: stagedApp.path) + " Only an administrator can open that folder.")
+        case .displacedInStaging: .replaceFailed(displacedItem(at: stagedApp.path) + " Only an administrator can open that folder, and macOS may empty it after a few days.")
         case .destinationUnsafe: .replaceFailed("the app's folder is not protected, or the installed item is not this app")
         case .installedChanged: .replaceFailed("the installed app was changed by something else — try again")
         case nil: .replaceFailed(message)

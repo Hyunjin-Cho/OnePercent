@@ -87,28 +87,31 @@ final class OneShot: @unchecked Sendable {
         #expect(try report("none", nil, declared: "14.0").requiredSystemVersions.isEmpty, "unreadable: nothing is claimed")
     }
 
-    /// 18: `Bundle` gives no list for a 64-bit universal header; the header itself is read then — but only when all of it can be.
-    @Test func processorsComeFromTheHeaderWhenBundleIsSilent() throws {
+    /// 18: `Bundle` gives no processors for a 64-bit universal header, and macOS opens no app that has one — whatever is in it.
+    @Test func anExecutableMacOSNeverOpensIsRefused() throws {
         let root = try Fixture.temporaryRoot("fat64")
         defer { try? FileManager.default.removeItem(at: root) }
         let arm = FakeExecutable.arm, intel = FakeExecutable.intel
+        let parts = [(intel, FakeExecutable.part(intel, minimum: (13, 0, 0))), (arm, FakeExecutable.part(arm, minimum: (13, 0, 0)))]
         func app(_ name: String, _ bytes: [UInt8]) throws -> URL {
-            let app = try Fixture.makeApp(root.appendingPathComponent("\(name).app"), version: "1.1", build: "2", extraInfo: ["CFBundleExecutable": Fixture.appName])
+            let app = try Fixture.makeApp(root.appendingPathComponent("\(name)/TestApp.app"), version: "1.1", build: "2",
+                                          extraInfo: ["CFBundleExecutable": Fixture.appName, "LSMinimumSystemVersion": "13.0"])
             try Data(bytes).write(to: app.appendingPathComponent("Contents/MacOS/\(Fixture.appName)"))
             return app
         }
-        func judge(_ app: URL, runs: Set<Int>) -> OnePercentError? {
-            let system = SystemProfile(version: [27, 2, 1], runnableArchitectures: runs, architectures: { SystemProfile.readArchitectures(of: $0) })
-            return Compatibility.problem(info: nil, app: app, version: "1.1", system: system)
+        func problems(_ app: URL) -> [String] {
+            let zip = app.deletingLastPathComponent().appendingPathComponent("TestApp_1.1.zip")
+            #expect(Fixture.zip(app, to: zip))
+            return OnePercentReleaseCheck.check(zip: zip, tag: "1.1", configuration: Fixture.configuration(), checkSignature: false).problems
         }
-        let intelOnly = try app("intel", FakeExecutable.wide([(intel, FakeExecutable.part(intel, minimum: nil))]))
-        #expect(Bundle(url: intelOnly)?.executableArchitectures == nil, "premise: Bundle says nothing")
-        #expect(judge(intelOnly, runs: [arm]) == .unsupportedProcessor(version: "1.1"))
-        #expect(judge(intelOnly, runs: [arm, intel]) == nil, "under Rosetta")
-        let broken = try app("broken", FakeExecutable.wide([(intel, FakeExecutable.part(intel, minimum: nil)), (arm, [UInt8](repeating: 0, count: 64))]))
-        #expect(judge(broken, runs: [arm]) == nil, "a part that cannot be read may be the one that runs here")
-        let script = try app("text", Array("#!/bin/sh".utf8))
-        #expect(judge(script, runs: [arm]) == nil)
+        let wide = try app("wide", FakeExecutable.wide(parts)), ordinary = try app("ordinary", FakeExecutable.universal(parts))
+        let script = try app("script", Array("#!/bin/sh".utf8))
+        #expect(Bundle(url: wide)?.executableArchitectures == nil, "premise: Bundle says nothing")
+        #expect(Compatibility.problem(info: nil, app: wide, version: "1.1", system: .current) == .unsupportedProcessor(version: "1.1"))
+        #expect(problems(wide).contains { $0.contains("64-bit universal header") })
+        for fine in [ordinary, script] {
+            #expect(Compatibility.problem(info: nil, app: fine, version: "1.1", system: .current) == nil && problems(fine).isEmpty, "\(fine.path)")
+        }
     }
 
     /// 5: a tool that never finished says nothing about the app.
@@ -119,6 +122,28 @@ final class OneShot: @unchecked Sendable {
         let slow = failure { try ProcessRunner.accepts("/bin/sleep", ["20"], timeLimit: 0.2) }
         #expect(slow?.code == "replaceFailed" && "\(String(describing: slow))".contains("sleep did not finish"), "\(String(describing: slow))")
         #expect(failure { try ProcessRunner.accepts("/nonexistent/codesign", []) }?.code == "replaceFailed")
+        #expect(failure { try ProcessRunner.accepts("/bin/sh", ["-c", "kill -9 $$"]) }?.code == "replaceFailed", "killed by something else")
+    }
+
+    /// 5: what is already known to be wrong is said, even when a later check has no result.
+    @Test func aMissingResultDoesNotHideAFailure() throws {
+        let root = try Fixture.temporaryRoot("hidden-failure")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = try Fixture.makeApp(root.appendingPathComponent("src/TestApp.app"), version: "1.1", build: "2")
+        let zip = root.appendingPathComponent("TestApp_1.1.zip")
+        #expect(Fixture.zip(app, to: zip))
+        func verify(_ name: String, signed: Bool, _ answer: @escaping @Sendable () throws -> Bool) -> (any Error)? {
+            let work = root.appendingPathComponent(name)
+            try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+            var input = UpdateVerifier.Input(zip: zip, workDir: work, configuration: Fixture.configuration(), currentVersion: "1.0", currentBuild: "1", releaseVersion: "1.1")
+            input.system = nil
+            let checks = BundleChecks(signedByTeam: { _, _ in signed }, codesignValid: { _, _ in try answer() }, notarizationAccepted: { _ in true })
+            do { _ = try UpdateVerifier.extractAndVerify(input, checks: checks); return nil } catch { return error }
+        }
+        let noResult = OnePercentError.replaceFailed("codesign did not finish")
+        #expect(verify("bad", signed: false) { throw noResult } as? OnePercentError == .verificationFailed([.notSignedByTeam]))
+        #expect(verify("good", signed: true) { throw noResult } as? OnePercentError == noResult)
+        #expect(verify("cancelled", signed: false) { throw CancellationError() } is CancellationError)
     }
 
     /// 2: only an app the script had checked is called a backup, and only a place where it really is.
@@ -130,7 +155,7 @@ final class OneShot: @unchecked Sendable {
         guard case .replaceFailed(let moved) = script.error(status: 81, message: "x") else { Issue.record("81"); return }
         #expect(moved.contains(backup) && moved.contains("has not been checked"), "\(moved)")
         guard case .replaceFailed(let stuck) = script.error(status: 84, message: "x") else { Issue.record("84"); return }
-        #expect(stuck.contains(script.stagedApp.path) && !stuck.contains(backup), "\(stuck)")
+        #expect(stuck.contains(script.stagedApp.path) && !stuck.contains(backup) && stuck.contains("a few days"), "\(stuck)")
     }
 
     /// 14: the rule by itself.
@@ -141,7 +166,7 @@ final class OneShot: @unchecked Sendable {
                                           awaitingAsset: now.addingTimeInterval(-sinceTry))
         }
         for schedule in [CheckSchedule.monthly, .daily, .every(.infinity)] {
-            #expect(!due(schedule, sinceTry: 1800) && due(schedule, sinceTry: 3600) && due(schedule, sinceTry: 3600 - 120), "\(schedule)")
+            #expect(!due(schedule, sinceTry: 1800) && due(schedule, sinceTry: 3600) && due(schedule, sinceTry: 3600 - 6 * 60), "\(schedule)")
             #expect(due(schedule, sinceTry: -60), "the clock went backwards")
         }
         #expect(!due(.manual, sinceTry: 86400))

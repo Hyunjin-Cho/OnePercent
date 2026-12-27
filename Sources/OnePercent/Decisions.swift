@@ -35,7 +35,8 @@ enum UpdateDecision {
         if forced { return true }
         guard automaticChecksEnabled, schedule != .manual else { return false }
         // 2026-12-28 (#59): 시각 없이 "기다리는 중"만 봐서, 한 시간 안에 앱을 여러 번 열면 열 때마다 물었다.
-        if let awaitingAsset { return awaitingAsset > now || now.timeIntervalSince(awaitingAsset) >= minimumInterval - scheduleSlack }
+        // 여유는 두 배로 둔다: 정시 틱은 5분까지 늦을 수 있어, 늦은 틱 다음의 제때 온 틱이 55분보다 조금 일러 한 시간을 더 기다렸다.
+        if let awaitingAsset { return awaitingAsset > now || now.timeIntervalSince(awaitingAsset) >= minimumInterval - 2 * scheduleSlack }
         guard let lastCheck else { return true }
         if lastCheck > now { return true }
         switch schedule {

@@ -122,6 +122,9 @@ public enum OnePercentReleaseCheck {
                 problems.append("CFBundleVersion \"\(verified.identity.build)\" is not a build number (one to four dot-separated numbers) — "
                                 + "apps on this version would refuse every later update (verificationFailed: buildUnreadable)")
             }
+            if ExecutablePart.hasWideHeader(app: verified.app) {
+                problems.append("the executable has a 64-bit universal header, which macOS does not open — join its parts with lipo without -fat64")
+            }
             let minimum = (info?["LSMinimumSystemVersion"] as? String)?.trimmingCharacters(in: .whitespaces)
             // 2026-11-24 (#50, 0.2.0 리뷰): 없으면 어떤 Mac 도 이 버전을 거부하지 않는다 — 손으로 조립한 앱이 빠뜨리기 쉽다.
             if minimum.flatMap(Compatibility.parseVersion) == nil {

@@ -28,15 +28,7 @@ struct SystemProfile: Sendable {
         #endif
         return SystemProfile(version: [running.majorVersion, running.minorVersion, running.patchVersion],
                              runnableArchitectures: runnable,
-                             architectures: { readArchitectures(of: $0) })
-    }
-
-    /// What `Bundle` says, or — when it says nothing — what the executable's own header says.
-    /// 2026-12-28 (#59): 실측(macOS 27.2.1) — 헤더가 64비트 fat(FAT_MAGIC_64)인 실행 파일은 서명 검사를 통과하는데 `Bundle` 은 목록을 주지
-    /// 않는다. 그러면 이 Mac 에서 못 도는 프로세서뿐이어도 거부하지 못했다. 모든 조각을 온전히 읽었을 때만 헤더를 쓴다.
-    static func readArchitectures(of app: URL) -> [Int]? {
-        if let listed = Bundle(url: app)?.executableArchitectures?.map(\.intValue), !listed.isEmpty { return listed }
-        return ExecutablePart.architectures(app: app)
+                             architectures: { Bundle(url: $0)?.executableArchitectures?.map(\.intValue) })
     }
 
     /// This Mac's own processor — also when this process runs under Rosetta (`hw.optional.arm64` answers for the machine).
@@ -84,6 +76,9 @@ enum Compatibility {
            !isAtLeast(system.version, required.version) {
             return .requiresNewerSystem(version: version, minimum: required.text, running: system.versionText)
         }
+        // 2026-12-28 (#59): 실측(macOS 27.2.1) — 헤더가 64비트 fat 인 실행 파일은 서명 검사를 통과하고 `Bundle` 은 프로세서 목록을 주지 않는데,
+        // 맞는 프로세서가 들어 있어도 macOS 가 열지 못한다("exec format error"). 바꿔 끼우면 앱이 안 열린다.
+        if ExecutablePart.hasWideHeader(app: app) { return .unsupportedProcessor(version: version) }
         if let architectures = system.architectures(app), !architectures.isEmpty,
            system.runnableArchitectures.isDisjoint(with: architectures) {
             return .unsupportedProcessor(version: version)
@@ -126,12 +121,11 @@ struct ExecutablePart: Equatable, Sendable {
 
     static func read(app: URL) -> [ExecutablePart] { executable(of: app).map { read(file: $0) } ?? [] }
 
-    /// The processors of an app's executable, or `nil` unless every part of it could be read: a list that misses one must not
-    /// refuse a Mac.
-    static func architectures(app: URL) -> [Int]? {
-        guard let file = executable(of: app) else { return nil }
-        let (parts, complete) = scan(file: file)
-        return complete && !parts.isEmpty ? parts.map(\.architecture) : nil
+    /// The app's executable starts with the 64-bit universal header (`lipo -fat64`). macOS opens only the ordinary one.
+    static func hasWideHeader(app: URL) -> Bool {
+        guard let file = executable(of: app), let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 4)) == Data([0xca, 0xfe, 0xba, 0xbf])   // FAT_MAGIC_64
     }
 
     private static func executable(of app: URL) -> URL? {
@@ -141,11 +135,8 @@ struct ExecutablePart: Equatable, Sendable {
     }
 
     /// Reads headers only. Anything unexpected ends the reading — what was read so far counts.
-    static func read(file: URL) -> [ExecutablePart] { scan(file: file).parts }
-
-    /// `complete`: every part the header names was read.
-    private static func scan(file: URL) -> (parts: [ExecutablePart], complete: Bool) {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return ([], false) }
+    static func read(file: URL) -> [ExecutablePart] {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
         defer { try? handle.close() }
         func bytes(at offset: UInt64, count: Int) -> [UInt8]? {
             guard (try? handle.seek(toOffset: offset)) != nil, let data = try? handle.read(upToCount: count), data.count == count else { return nil }
@@ -154,12 +145,12 @@ struct ExecutablePart: Equatable, Sendable {
         func big(_ b: [UInt8], _ i: Int) -> UInt32 { (0..<4).reduce(0) { $0 << 8 | UInt32(b[i + $1]) } }
         func little(_ b: [UInt8], _ i: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(b[i + $1]) << (8 * UInt32($1)) } }
 
-        guard let head = bytes(at: 0, count: 8) else { return ([], false) }
+        guard let head = bytes(at: 0, count: 8) else { return [] }
         var starts: [UInt64] = [0]
         let wide = big(head, 0) == 0xcafe_babf                               // FAT_MAGIC_64
         if wide || big(head, 0) == 0xcafe_babe {                             // FAT_MAGIC
             let count = Int(big(head, 4)), size = wide ? 32 : 20
-            guard (1...16).contains(count), let table = bytes(at: 8, count: count * size) else { return ([], false) }
+            guard (1...16).contains(count), let table = bytes(at: 8, count: count * size) else { return [] }
             starts = (0..<count).map { index in
                 let at = index * size + 8
                 return wide ? UInt64(big(table, at)) << 32 | UInt64(big(table, at + 4)) : UInt64(big(table, at))
@@ -167,9 +158,9 @@ struct ExecutablePart: Equatable, Sendable {
         }
         var parts: [ExecutablePart] = []
         for start in starts {
-            guard let header = bytes(at: start, count: 32), little(header, 0) == 0xfeed_facf else { return (parts, false) }   // MH_MAGIC_64
+            guard let header = bytes(at: start, count: 32), little(header, 0) == 0xfeed_facf else { return parts }   // MH_MAGIC_64
             let commands = Int(little(header, 16)), length = Int(little(header, 20))
-            guard length <= 1 << 20, let table = bytes(at: start + 32, count: length) else { return (parts, false) }
+            guard length <= 1 << 20, let table = bytes(at: start + 32, count: length) else { return parts }
             var minimum: [Int]?
             var at = 0
             for _ in 0..<commands {
@@ -183,7 +174,7 @@ struct ExecutablePart: Equatable, Sendable {
             }
             parts.append(ExecutablePart(architecture: Int(little(header, 4)), minimumSystem: minimum))
         }
-        return (parts, true)
+        return parts
     }
 }
 

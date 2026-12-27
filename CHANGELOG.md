@@ -9,9 +9,9 @@ Apps on 0.2.3 need no changes. Fixes from the code review of 0.2.3 ([#59](https:
 ### Installing
 - Another app that was put in your app's place before Install was pressed is no longer overwritten. The running app's own bundle ID counts, not the one found on disk.
 - Administrator installs: the version that was compared is the one the script checks again. After a failed swap, the message says where the displaced item really is, and calls it a backup only when it is one.
-- A signature or notarization check that times out is no longer reported as a bad signature (`verificationFailed`). It is `replaceFailed` with the tool's name; nothing is installed.
+- A signature or notarization check that times out or is killed is no longer reported as a bad signature (`verificationFailed`). It is `replaceFailed` with the tool's name; nothing is installed.
 - The unpacking time limit counts only the unpacking.
-- An update whose processors only its executable header names (a 64-bit universal header) is refused on a Mac that cannot run them.
+- An update whose executable has a 64-bit universal header (`lipo -fat64`) is refused: macOS does not open such an app. `onepercent-check` reports it too.
 
 ### Checking
 - After a relaunch, the install button of an older version goes away when a newer tag has no ZIP yet: that version could not be downloaded any more.
