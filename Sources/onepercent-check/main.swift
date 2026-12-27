@@ -33,7 +33,7 @@ If your app changes these settings, pass the same values so the check matches us
   --no-build-increase           requireBuildIncrease = false
   --max-asset-mb N              limits.maxAssetBytes (default 500)
   --max-metadata-kb N           limits.maxMetadataBytes (default 2048; used with --published)
-  --allowed-hosts A,B           allowedHosts (default GitHub's; used with --published)
+  --allowed-hosts A,B           allowedHosts (default GitHub's)
   --max-entries N               limits.archive.entries (default 50000)
   --max-unpacked-mb N           limits.archive.bytes (default 2048)
   --unpack-seconds N            limits.archive.seconds (default 300)

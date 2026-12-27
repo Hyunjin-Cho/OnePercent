@@ -32,7 +32,7 @@ struct SystemProfile: Sendable {
     }
 
     /// What `Bundle` says, or — when it says nothing — what the executable's own header says.
-    /// 2026-12-28 (#59): 실측(macOS 27.2) — 헤더가 64비트 fat(FAT_MAGIC_64)인 실행 파일은 서명 검사를 통과하는데 `Bundle` 은 목록을 주지
+    /// 2026-12-28 (#59): 실측(macOS 27.2.1) — 헤더가 64비트 fat(FAT_MAGIC_64)인 실행 파일은 서명 검사를 통과하는데 `Bundle` 은 목록을 주지
     /// 않는다. 그러면 이 Mac 에서 못 도는 프로세서뿐이어도 거부하지 못했다. 모든 조각을 온전히 읽었을 때만 헤더를 쓴다.
     static func readArchitectures(of app: URL) -> [Int]? {
         if let listed = Bundle(url: app)?.executableArchitectures?.map(\.intValue), !listed.isEmpty { return listed }
