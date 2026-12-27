@@ -1,10 +1,11 @@
 # Manual test on a real Mac
 
-> **기준일:** 2026-11-24 · **Status:** partly run — see the result column. Fill it in (date, macOS version, OnePercent version, pass/fail, notes) each time.
+> **기준일:** 2026-12-27 · **Status:** partly run — see the result column. Fill it in (date, macOS version, OnePercent version, pass/fail, notes) each time.
 > 2026-11-22: 1, 5, 6, 7, 8, 9, 10, 11, 12, 13 pass — on the code **before 0.1.2**. **2, 3, 4, 4b** need a person: `sudo`, the administrator password prompt, a standard account.
 > 2026-11-24: 1 and 7 again on **0.1.2** (0.1.2 changed the replace step, #19): pass. First update of a real app, PomoLight 1.0 → a 1.9 rehearsal build: pass — see [Rehearsal with a real app](#rehearsal-with-a-real-app-pomolight).
 > 2026-11-24: on the **0.2.0** code (before tagging): 1 and the new **14** (a version this Mac cannot open) pass.
 > 2026-11-24: on the **0.2.1** code (before tagging; staging copy now `<App>.app.incoming`, #31/#51): 7 and 1 pass, and no Launch Services registration of the staging copy was left.
+> 2026-12-27: on the **0.2.3** code (before tagging; the user path now locks the installed app before the swap, #57): 1, 7 and the new **15** (two running copies) pass — a local 2.3 updated to the published 2.4 of the test repository. The administrator script now swaps in one step; 2–4 still need a person.
 > Notarizing: any notarytool profile of the same Team works (profiles are per Apple account, not per app) — `make-app.sh … --notarize <profile>`.
 > Check a profile with `xcrun notarytool history --keychain-profile <profile>`; `security find-generic-password` does not see notarytool profiles and reports none.
 > 2026-11-20: the administrator path is **off by default** (`allowsAdministratorInstall = false`) until cases 2–4 pass. Turn it on in a test build for those cases.
@@ -47,6 +48,7 @@ Two things GitHub does (measured 2026-11-22):
 | 12 | Tag without its ZIP | Publish a newer tag with no asset. Check now. | "The installer for version … isn't ready yet." Not shown as up to date. Attach the ZIP; the next check finds it. | 2026-11-22 · macOS 27.2.1 · **pass** — tag 1.1 without a ZIP: "새 버전 1.1의 설치 파일이 아직 준비되지 않았어요", latest not stored. After attaching the ZIP the next check still saw the old answer (GitHub's 60-second cache, see Setup); a minute later: available 1.1. |
 | 13 | Languages | Switch the app's language (System Settings → General → Language & Region → Applications). | OnePercent text follows the app's language. | 2026-11-22 · macOS 27.2.1 · **pass** — launched with `-AppleLanguages`: ja "今すぐ確認", de "Jetzt prüfen", zh-Hant "立即檢查"; system language ko "지금 확인". |
 | 14 | A version this Mac cannot open (0.2.0+) | Old app on OnePercent 0.2.0 or later. Release a notarized build made with `make-app.sh … --min-macos 99.0`. Install. Then reopen and check again. | Refused before anything is replaced: "…needs macOS 99.0 or later… (requiresNewerSystem)". No install button; the old app untouched. Reopened: not offered again, nothing downloaded. | 2026-11-24 · macOS 27.2.1 · OnePercent 0.2.0 (before the tag) · **pass** — 2.0 → 2.2 (notarized, `LSMinimumSystemVersion` 99.0; `onepercent-check` printed "Needs macOS 99.0 or later" before publishing): downloaded and verified, then refused with "2.2 버전은 macOS 99.0 이상이 필요해서 설치하지 않았어요(이 Mac: macOS 27.2.1). (requiresNewerSystem)", phase `upToDate`, `installButton=false`; installed app still 2.0 with a valid signature; no work folder; stored `incompatibleUpdate` = version 2.2, minimum 99.0. Reopened with `--auto-install`: the check answered `upToDate` with the same reason, no install button, **0 downloads**. |
+| 15 | Two running copies (0.2.3+) | Open the old app twice (`open -n`) with `--auto-install`. | One installs and reopens. The other stops with "…(verificationFailed: versionNotHigher)" and offers no install; the app on disk is the new one, nothing is left next to it. | 2026-12-27 · macOS 27.2.1 · OnePercent 0.2.3 code · **pass** — 2.3 twice → 2.4: the first reopened as 2.4, the second refused right before the swap. |
 
 ## Rehearsal with a real app (PomoLight)
 

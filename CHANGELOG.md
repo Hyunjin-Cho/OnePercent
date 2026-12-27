@@ -1,6 +1,17 @@
 # Changelog
 
-> **기준일:** 2026-12-12 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+> **기준일:** 2026-12-27 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+
+## 0.2.3 — 2026-12-27
+
+Apps on 0.2.2 need no changes.
+
+- Install puts in the version it showed. If a newer one came out in between, that one is shown first.
+- With two copies of an app running, an older update no longer replaces a newer one. Administrator installs swap the app in one step, so its place is never empty.
+- A version that needs a newer macOS is recognized from its executable too. A repaired ZIP of the same version is offered again.
+- Cancel works during the security checks, and Check Now right after `resume()` is no longer ignored.
+- `onepercent-check` finds more before you publish: names GitHub changes, unreadable build numbers, a wrong minimum macOS. It also says which checks it skipped.
+- The rest of the code review ([#57](https://github.com/Hyunjin-Cho/OnePercent/issues/57)).
 
 ## 0.2.2 — 2026-12-12
 
