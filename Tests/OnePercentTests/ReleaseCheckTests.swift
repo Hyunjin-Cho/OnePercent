@@ -114,7 +114,8 @@ import Testing
         let report = OnePercentReleaseCheck.check(zip: zip, tag: "1.1", configuration: Fixture.configuration(), checkSignature: false)
         #expect(report.problems.isEmpty, "\(report.problems)")
         #expect(report.minimumSystemVersion == "15.0" && report.tag == "1.1")
-        #expect(report.warnings.isEmpty, "\(report.warnings)")
+        // 2026-12-27 (#57): the system's own `true` is built for this macOS, far above the 15.0 the key says.
+        #expect(!report.warnings.isEmpty && report.warnings.allSatisfy { $0.contains("LSMinimumSystemVersion is 15.0, but the") }, "\(report.warnings)")
         #expect(!report.architectures.isEmpty && report.architectures.allSatisfy { $0 == "arm64" || $0 == "x86_64" }, "\(report.architectures)")
         #expect(OnePercentReleaseCheck.architectureName(0x12) == "cpu type 0x00000012")
     }

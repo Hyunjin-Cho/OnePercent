@@ -33,6 +33,14 @@ enum L10n {
             return formatter.string(fromByteCount: Int64(count))
         }
 
+        /// A byte count with the exact number of bytes, for example "80 MB (80,000,001 bytes)" — for two sizes that differ by little.
+        func exactBytes(_ count: Int) -> String {
+            let formatter = ByteCountFormatter()
+            formatter.countStyle = .file
+            formatter.includesActualByteCount = true
+            return formatter.string(fromByteCount: Int64(count))
+        }
+
         /// A fraction as a percentage in the table's language, for example "42%".
         func percent(_ fraction: Double) -> String {
             let formatter = NumberFormatter()
@@ -111,7 +119,8 @@ enum L10n {
     /// Digits are read as Sino-Korean numbers — 0(영)·3(삼)·6(육) end in a consonant; 1(일)·7(칠)·8(팔) end in ㄹ and take 로.
     /// 2026-11-18 (하늘키보드 #273) 규칙을 숫자 아닌 끝 글자(한글·영문)까지 넓혔다. 영문 등 모르는 끝은 "(으)로".
     static func koreanDirectionalParticle(after text: String) -> String {
-        guard let last = text.last else { return "(으)로" }
+        // 2026-12-27 (#57): 분해형(NFD) 한글도 같은 글자로 읽는다.
+        guard let last = text.precomposedStringWithCanonicalMapping.last else { return "(으)로" }
         if last.isASCII, last.isNumber { return "036".contains(last) ? "으로" : "로" }
         if let scalar = last.unicodeScalars.first, last.unicodeScalars.count == 1,
            (0xAC00...0xD7A3).contains(scalar.value) {

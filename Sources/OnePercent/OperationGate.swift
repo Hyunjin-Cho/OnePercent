@@ -11,6 +11,8 @@ public final class OperationGate {
     /// The running operation's name, or `nil`.
     public private(set) var operation: String?
     @ObservationIgnored private var token: UUID?
+    /// How many operations have started so far. A check compares it before and after asking GitHub.
+    @ObservationIgnored private(set) var started = 0
 
     public init() {}
 
@@ -20,6 +22,7 @@ public final class OperationGate {
         let id = UUID()
         token = id
         operation = name
+        started += 1
         return id
     }
 

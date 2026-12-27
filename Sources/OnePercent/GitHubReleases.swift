@@ -34,9 +34,19 @@ enum GitHubReleases {
             return release
         case 300...399: throw OnePercentError.redirectBlocked(ReleaseDecision.display(http.value(forHTTPHeaderField: "Location")))
         case 404: throw OnePercentError.noRelease(repository)
-        case 403, 429: throw OnePercentError.rateLimited
+        case 403, 429:
+            throw isRateLimit(http, body: received.data) ? OnePercentError.rateLimited : OnePercentError.httpStatus(http.statusCode)
         default: throw OnePercentError.httpStatus(http.statusCode)
         }
+    }
+
+    /// GitHub's request limits answer 429, or 403 with one of these signs. Any other 403 is a refusal that waiting does not fix.
+    /// 2026-12-27 (#57): 403 을 전부 "요청 한도"라고 안내해, 기다려도 안 풀리는 거부까지 기다리게 했다.
+    static func isRateLimit(_ response: HTTPURLResponse, body: Data) -> Bool {
+        response.statusCode == 429
+            || response.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0"
+            || response.value(forHTTPHeaderField: "Retry-After") != nil
+            || String(decoding: body.prefix(4096), as: UTF8.self).range(of: "rate limit", options: .caseInsensitive) != nil
     }
 
     /// Downloads `asset` to `destination` within the size limit and the allowed hosts, then checks the size GitHub
@@ -55,7 +65,8 @@ enum GitHubReleases {
             }
             throw OnePercentError.httpStatus(http.statusCode)
         }
-        let size = (try? FileManager.default.attributesOfItem(atPath: destination.path))?[.size] as? Int ?? 0
+        // 2026-12-27 (#57): 못 읽은 것을 "0바이트를 받았다"로 바꾸지 않는다 — 파일 오류는 파일 오류로 나간다.
+        let size = try FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int ?? 0
         guard size > 0, size <= configuration.limits.maxAssetBytes else { throw OnePercentError.badSize(size) }
         if asset.size > 0, asset.size != size { throw OnePercentError.sizeMismatch(expected: asset.size, actual: size) }
         // 2026-11-20 (리서치 P9): GitHub 가 지문을 주면 받으면서 잰 값과 대조한다. 안 주면(옛 릴리스) 크기와 코드 서명으로만 본다.

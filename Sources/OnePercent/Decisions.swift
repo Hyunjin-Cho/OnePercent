@@ -27,11 +27,13 @@ enum UpdateDecision {
     /// - `forced` (the user pressed "Check now"): always.
     /// - automatic checks off, or `.manual`: never in the background.
     /// - never checked, or the clock went backwards (last check in the future): yes.
+    /// - a newer release was found without its ZIP (`awaitingAsset`): yes, at every hourly tick until the ZIP is there.
     /// - otherwise by schedule. A user check also counts as the last check.
     static func shouldCheckNow(schedule: CheckSchedule, automaticChecksEnabled: Bool, lastCheck: Date?, now: Date,
-                               forced: Bool, calendar: Calendar = checkCalendar) -> Bool {
+                               forced: Bool, awaitingAsset: Bool = false, calendar: Calendar = checkCalendar) -> Bool {
         if forced { return true }
         guard automaticChecksEnabled, schedule != .manual else { return false }
+        if awaitingAsset { return true }
         guard let lastCheck else { return true }
         if lastCheck > now { return true }
         switch schedule {
@@ -64,7 +66,8 @@ enum UpdateDecision {
     /// 지금 돌고 있는 핫픽스 자신이 '새 버전'으로 안내됐다(설치는 빌드 번호 검사에서 계속 거부).
     static func runningVersion(info: [String: Any]?, configuration: OnePercentConfiguration) -> String {
         if let version = bundleVersion(info: info, configuration: configuration) { return version }
-        let short = info?["CFBundleShortVersionString"] as? String ?? "0"
+        // 2026-12-27 (#57): 키가 없으면 "0" 이라고 했다 — 숫자 규칙에선 유효한 버전이라 모든 릴리스가 새 버전이 됐다. 읽을 수 없는 값으로 남긴다.
+        let short = info?["CFBundleShortVersionString"] as? String ?? "(no CFBundleShortVersionString)"
         guard let key = configuration.versionSuffixInfoKey, let raw = info?[key] else { return short }
         return short + ((raw as? String) ?? " (\(key) is not text)")
     }
@@ -83,6 +86,39 @@ enum UpdateDecision {
         guard configuration.requireBuildIncrease else { return nil }
         guard let currentBuild, let newBuild, buildScheme.isValid(currentBuild), buildScheme.isValid(newBuild) else { return .buildUnreadable }
         return buildScheme.isNewer(newBuild, than: currentBuild) ? nil : .buildNotHigher
+    }
+
+    /// The app at `url` as it is on disk now, or `nil` when it cannot be read. Another running copy, or the user, may have
+    /// replaced it since this copy started.
+    static func installedVersion(at url: URL, configuration: OnePercentConfiguration) -> (version: String, build: String?)? {
+        // NSDictionary(contentsOf:) reads the file itself; Bundle would answer from its cache.
+        guard let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any],
+              info["CFBundleIdentifier"] as? String == configuration.bundleIdentifier,
+              let version = bundleVersion(info: info, configuration: configuration) else { return nil }
+        return (version, info["CFBundleVersion"] as? String)
+    }
+
+    /// Asked right before replacing the app at `installed`: is the new version still newer than what is on disk **now**?
+    /// 2026-12-27 (#57): 실행 중인 앱의 버전하고만 견줘, 같은 앱이 두 개 떠 있으면 나중 설치가 먼저 깔린 새 버전을 되돌렸다.
+    static func requireNewer(than installed: URL, version: String, build: String, configuration: OnePercentConfiguration) throws {
+        guard let onDisk = installedVersion(at: installed, configuration: configuration) else {
+            throw OnePercentError.replaceFailed("the installed item is not this app, or its version cannot be read")
+        }
+        if let problem = increaseProblem(currentVersion: onDisk.version, currentBuild: onDisk.build, newVersion: version, newBuild: build,
+                                         configuration: configuration) {
+            throw OnePercentError.verificationFailed([problem])
+        }
+    }
+
+    /// The Info.plist values that tell which version is installed, for the administrator script to compare again as root.
+    static func installedValues(at url: URL, configuration: OnePercentConfiguration) -> [String: String] {
+        let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
+        let keys = ["CFBundleShortVersionString", "CFBundleVersion", configuration.versionSuffixInfoKey].compactMap { $0 }
+        return keys.reduce(into: [:]) { values, key in
+            // Only names PlistBuddy takes as they are.
+            guard key.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }) else { return }
+            values[key] = info?[key] as? String
+        }
     }
 
     static func isVersionIncrease(currentVersion: String, currentBuild: String?, newVersion: String?, newBuild: String?,

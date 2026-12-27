@@ -42,7 +42,7 @@ import Testing
     @Test func storedKeysUseThePrefix() {
         var c = config; c.defaultsKeyPrefix = "pomolight.update."
         let keys = OnePercentUpdater.storedKeys(configuration: c)
-        #expect(keys.count == 6 && keys.allSatisfy { $0.hasPrefix("pomolight.update.") })
+        #expect(keys.count == 8 && Set(keys).count == 8 && keys.allSatisfy { $0.hasPrefix("pomolight.update.") })
     }
 
     // MARK: - Schedule
@@ -106,7 +106,8 @@ import Testing
             #expect(!calendar.versionScheme.isValid(version), "\(version) must stay unreadable")
         }
         #expect(running(["CFBundleShortVersionString": "1.2"], config) == "1.2")
-        #expect(running([:], config) == "0")
+        // 2026-12-27 (#57): a missing version key used to read as "0", which made every release newer.
+        #expect(!config.versionScheme.isValid(running([:], config)), "no version key: unreadable")
     }
 
     @Test func versionAndBuildMustBothIncrease() {

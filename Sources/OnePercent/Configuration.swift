@@ -143,7 +143,10 @@ public struct OnePercentConfiguration: Sendable {
     public var problems: [String] {
         var list: [String] = []
         if !Self.isValidRepository(repository) { list.append("repository must be owner/name") }
+        // 2026-12-27 (#57): 배포 빌드는 testRepository 를 쓰지 않는다 — 쓰지 않는 값 때문에 실제 업데이트가 막히지 않게 검사도 같은 조건에서만 한다.
+        #if DEBUG
         if let testRepository, !Self.isValidRepository(testRepository) { list.append("testRepository must be owner/name") }
+        #endif
         if !Self.isValidTeam(teamIdentifier) { list.append("teamIdentifier must be 10 uppercase letters or digits") }
         if !Self.isValidBundleIdentifier(bundleIdentifier) { list.append("bundleIdentifier has unsupported characters") }
         if !Self.isValidAppName(appName) { list.append("appName must be a plain file name") }
@@ -157,6 +160,14 @@ public struct OnePercentConfiguration: Sendable {
             list.append("allowedHosts entry \"\(bad)\" must be a lowercase host name, or *. and a name with at least two labels")
         }
         if limits.maxAssetBytes <= 0 || limits.maxMetadataBytes <= 0 { list.append("limits must be positive") }
+        // 2026-12-27 (#57): 0·음수·무한대는 여기서 알린다. 예전엔 통과해서, 받은 뒤에 늘 거부되거나 자동 확인이 말없이 멈췄다.
+        let archive = limits.archive
+        if archive.entries <= 0 || archive.bytes == 0 || !archive.seconds.isFinite || archive.seconds <= 0 {
+            list.append("limits.archive must be positive")
+        }
+        if case .every(let interval) = schedule, !interval.isFinite || interval <= 0 {
+            list.append("schedule .every needs a positive number of seconds")
+        }
         return list
     }
 
@@ -189,6 +200,15 @@ public struct OnePercentConfiguration: Sendable {
     static func isValidAppName(_ name: String) -> Bool {
         !name.isEmpty && name.count <= 200 && !name.hasPrefix(".")
             && !name.contains("/") && !name.contains("\0") && !name.contains("\n") && !name.contains("\r")
+    }
+
+    /// Why apps could never pick an asset with this name, or `nil` when they can. The updater, the check before uploading and
+    /// the check after publishing all use it. 2026-12-27 (#57): 앱만 거르던 이름이 올리기 전 검사는 통과했다.
+    static func assetNameProblem(_ name: String) -> String? {
+        if name.isEmpty { return "the asset name is empty" }
+        if name.contains("/") { return "the asset name \(name) has a slash" }
+        if name.hasPrefix(".") { return "the asset name \(name) starts with a dot" }
+        return nil
     }
 
     static func isTagCharacter(_ character: Character) -> Bool {

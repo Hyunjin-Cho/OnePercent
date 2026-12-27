@@ -9,6 +9,14 @@ let onePercentLog = Logger(subsystem: "OnePercent", category: "update")
 struct VerifiedUpdate: Sendable {
     let app: URL
     let identity: VerifiedIdentity
+    /// The version people see — `CFBundleShortVersionString` plus the suffix, if the app uses one.
+    let publicVersion: String
+
+    init(app: URL, identity: VerifiedIdentity, publicVersion: String? = nil) {
+        self.app = app
+        self.identity = identity
+        self.publicVersion = publicVersion ?? identity.version
+    }
 }
 
 /// Bundle ID, version and build read from the verified app.
@@ -60,17 +68,60 @@ enum BundleTrust {
 
 /// Runs a tool with an argument array (never a shell string).
 enum ProcessRunner {
-    static func run(_ executable: String, _ arguments: [String]) -> (status: Int32, output: String) {
+    /// The status when the tool was stopped: the surrounding task was cancelled, or the tool took too long.
+    static let stoppedStatus: Int32 = -2
+
+    /// 2026-12-27 (#57): 끝날 때까지 무조건 기다려서, 서명·공증 도구가 멈추면 취소도 안 되고 업데이트가 끝나지 않았다.
+    /// 기다리는 동안 취소와 제한 시간을 본다.
+    static func run(_ executable: String, _ arguments: [String], timeLimit: TimeInterval = 5 * 60) -> (status: Int32, output: String) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: executable)
         task.arguments = arguments
         let pipe = Pipe()
         task.standardOutput = pipe
         task.standardError = pipe
+        let ended = DispatchSemaphore(value: 0)
+        task.terminationHandler = { _ in ended.signal() }
         do { try task.run() } catch { return (-1, error.localizedDescription) }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        task.waitUntilExit()
-        return (task.terminationStatus, String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        let output = PipeOutput(pipe)
+        let started = ProcessInfo.processInfo.systemUptime
+        while ended.wait(timeout: .now() + 0.05) == .timedOut {
+            let late = ProcessInfo.processInfo.systemUptime - started > timeLimit
+            guard late || Task.isCancelled else { continue }
+            stop(task)
+            onePercentLog.error("stopped \(executable, privacy: .public): \(late ? "took too long" : "cancelled", privacy: .public)")
+            return (stoppedStatus, output.text(waitingUpTo: 0.2))
+        }
+        return (task.terminationStatus, output.text(waitingUpTo: 2))
+    }
+
+    /// Ends `task`: politely first, for certain a second later.
+    static func stop(_ task: Process) {
+        task.terminate()
+        for _ in 0..<20 where task.isRunning { Thread.sleep(forTimeInterval: 0.05) }
+        if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+    }
+
+    /// Reads a pipe on its own queue, so a full pipe never blocks the tool, and a child of the tool that keeps the pipe open
+    /// never blocks the caller.
+    private final class PipeOutput: @unchecked Sendable {
+        private let pipe: Pipe
+        private let lock = NSLock()
+        private var data = Data()
+        private let finished = DispatchSemaphore(value: 0)
+
+        init(_ pipe: Pipe) {
+            self.pipe = pipe
+            DispatchQueue(label: "OnePercent.tool-output").async { [self] in
+                while case let chunk = self.pipe.fileHandleForReading.availableData, !chunk.isEmpty { lock.withLock { data.append(chunk) } }
+                finished.signal()
+            }
+        }
+
+        func text(waitingUpTo seconds: TimeInterval) -> String {
+            _ = finished.wait(timeout: .now() + seconds)
+            return String(decoding: lock.withLock { data }, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
     }
 }
 
@@ -155,16 +206,26 @@ enum UpdateVerifier {
         }
         // 검증을 통과한 우리 번들이므로 격리 속성을 벗긴다(App Translocation 방지). URLSession 다운로드엔 보통 붙지 않지만 붙어 있어도 되게.
         stripQuarantine(at: app)
-        return VerifiedUpdate(app: app, identity: .init(bundleID: configuration.bundleIdentifier, version: shortVersion, build: build))
+        return VerifiedUpdate(app: app, identity: .init(bundleID: configuration.bundleIdentifier, version: shortVersion, build: build),
+                              publicVersion: bundleVersion)
     }
 
-    /// Reads only the ZIP's central directory (at most 4 MiB) and judges it.
+    /// Reads only the ZIP's central directory (``UpdateArchive/maxDirectoryBytes`` at most) and judges it.
     static func inspectArchive(_ zip: URL, limits: ArchiveLimits, appFolder: String) throws {
         let entries = try listing(zip)
         if let problem = UpdateArchive.problem(entries, limits: limits, appFolder: appFolder) { throw OnePercentError.archiveRejected(problem) }
     }
 
-    /// The ZIP's central directory (at most 4 MiB read), without unpacking anything.
+    /// The bytes the ZIP says its central directory takes, or `nil` when there is no plain end record.
+    static func listingBytes(_ zip: URL) -> Int? {
+        guard let handle = try? FileHandle(forReadingFrom: zip) else { return nil }
+        defer { try? handle.close() }
+        guard let size = try? handle.seekToEnd(), (try? handle.seek(toOffset: size - min(size, UInt64(UpdateArchive.tailBytes)))) != nil,
+              let tail = try? handle.readToEnd() else { return nil }
+        return UpdateArchive.declaredDirectoryBytes(tail: [UInt8](tail))
+    }
+
+    /// The ZIP's central directory (``UpdateArchive/maxDirectoryBytes`` at most), without unpacking anything.
     static func listing(_ zip: URL) throws -> [ZipEntry] {
         do {
             let handle = try FileHandle(forReadingFrom: zip)
@@ -206,7 +267,8 @@ enum UpdateVerifier {
         task.arguments = arguments ?? ["-x", "-k", zip.path, directory.path]
         task.standardOutput = output
         task.standardError = output
-        let started = Date()
+        // 2026-12-27 (#57): 벽시계가 아니라 켜져 있던 시간으로 잰다 — 시계가 맞춰지거나 Mac 이 잠들어도 결과가 달라지지 않는다.
+        let started = ProcessInfo.processInfo.systemUptime
         do { try task.run() } catch { throw OnePercentError.extractFailed(error.localizedDescription) }
         var stopReason: ArchiveProblem?
         var cancelled = false
@@ -214,18 +276,14 @@ enum UpdateVerifier {
             Thread.sleep(forTimeInterval: interval)
             if Task.isCancelled {
                 cancelled = true
-                task.terminate()
-                for _ in 0..<20 where task.isRunning { Thread.sleep(forTimeInterval: 0.05) }
-                if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+                ProcessRunner.stop(task)
                 break
             }
             let usage = diskUsage(of: directory, stopAfter: limits.entries)
             if let reason = UpdateArchive.extractionProblem(bytes: usage.bytes, items: usage.items,
-                                                            elapsed: Date().timeIntervalSince(started), limits: limits) {
+                                                            elapsed: ProcessInfo.processInfo.systemUptime - started, limits: limits) {
                 stopReason = reason
-                task.terminate()
-                for _ in 0..<20 where task.isRunning { Thread.sleep(forTimeInterval: 0.05) }
-                if task.isRunning { kill(task.processIdentifier, SIGKILL) }
+                ProcessRunner.stop(task)
                 break
             }
         }
@@ -237,7 +295,7 @@ enum UpdateVerifier {
         if stopReason == nil {
             let usage = diskUsage(of: directory, stopAfter: limits.entries)
             stopReason = UpdateArchive.extractionProblem(bytes: usage.bytes, items: usage.items,
-                                                         elapsed: Date().timeIntervalSince(started), limits: limits)
+                                                         elapsed: ProcessInfo.processInfo.systemUptime - started, limits: limits)
         }
         if let stopReason {
             for item in (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
@@ -297,6 +355,7 @@ enum UpdateVerifier {
     static func normalizePermissions(of app: URL) throws {
         for arguments in [["-R", "u-s,g-s,go-w", app.path], ["-RN", app.path]] {
             let result = ProcessRunner.run("/bin/chmod", arguments)
+            try Task.checkCancellation()
             guard result.status == 0 else { throw OnePercentError.extractFailed(clip(result.output)) }
         }
     }

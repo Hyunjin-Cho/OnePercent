@@ -21,7 +21,8 @@ public struct OnePercentUpdateSection: View {
 
     /// - Parameters:
     ///   - updater: Your app's one updater.
-    ///   - showsAutomaticChecksSwitch: Show the switch for background checks. Default: `true`.
+    ///   - showsAutomaticChecksSwitch: Show the switch for background checks. Default: `true`. It is never shown when
+    ///     ``OnePercentConfiguration/schedule`` is `.manual`, where it would do nothing.
     public init(updater: OnePercentUpdater, showsAutomaticChecksSwitch: Bool = true) {
         self.updater = updater
         self.showsAutomaticChecksSwitch = showsAutomaticChecksSwitch
@@ -60,7 +61,7 @@ public struct OnePercentUpdateSection: View {
                 Spacer(minLength: 0)
                 button(presentation)
             }
-            if showsAutomaticChecksSwitch {
+            if showsAutomaticChecksSwitch, updater.configuration.schedule != .manual {
                 Toggle(isOn: Binding(get: { updater.automaticChecksEnabled }, set: { updater.setAutomaticChecksEnabled($0) })) {
                     Text(verbatim: OnePercentText.automaticChecks)
                 }
@@ -96,12 +97,14 @@ struct UpdateSectionContent: Equatable {
 
     init(updater: OnePercentUpdater) {
         let presentation = updater.presentation
-        let installed = OnePercentText.installedVersion + " " + updater.currentVersion
+        // What is on disk: this copy may still run the old version after an update that did not reopen the app.
+        let installed = OnePercentText.installedVersion + " " + (updater.installedThisRun ?? updater.currentVersion)
+        let isUpToDate = updater.phase == .upToDate && !updater.newestVersionCannotRunHere
         if let line = presentation.text {
             headline = line
         } else if let updated = updater.justUpdatedTo {
             headline = OnePercentText.updated(to: updated)
-        } else if updater.phase == .upToDate, !Self.isIncompatibility(updater.lastError) {
+        } else if isUpToDate {
             headline = OnePercentText.upToDate
         } else {
             // A newer version exists that this Mac cannot open (#33): not "up to date" — the error line says why.
@@ -110,8 +113,7 @@ struct UpdateSectionContent: Equatable {
         let lastChecked = updater.lastCheck.map(OnePercentText.lastChecked) ?? OnePercentText.neverChecked
         if presentation.line == .newVersion, let latest = updater.latestVersion {
             detail = installed + " · " + OnePercentText.latestVersion + " " + latest
-        } else if presentation.text == nil, updater.justUpdatedTo != nil, updater.phase == .upToDate,
-                  !Self.isIncompatibility(updater.lastError) {
+        } else if presentation.text == nil, updater.justUpdatedTo != nil, isUpToDate {
             // 2026-11-24 (#50, 0.2.0 리뷰): 업데이트 직후엔 머리줄이 "…로 업데이트했어요"라, [지금 확인]의 결과가 안 보였다.
             detail = OnePercentText.upToDate + " · " + lastChecked
         } else {
@@ -123,13 +125,6 @@ struct UpdateSectionContent: Equatable {
             releasePage = updater.releasePageURL(forVersion: updated)
         } else {
             releasePage = nil
-        }
-    }
-
-    private static func isIncompatibility(_ error: OnePercentError?) -> Bool {
-        switch error {
-        case .requiresNewerSystem, .unsupportedProcessor: true
-        default: false
         }
     }
 }

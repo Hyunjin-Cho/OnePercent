@@ -128,7 +128,7 @@ enum ReleaseDecision {
     /// The asset whose name is exactly the configured asset name, on an allowed HTTPS host, within the size limit.
     static func selectAsset(in release: ReleaseInfo, configuration: OnePercentConfiguration) -> ReleaseAsset? {
         let wanted = configuration.assetFileName(forTag: release.tag)
-        guard !wanted.isEmpty, !wanted.contains("/"), !wanted.hasPrefix(".") else { return nil }
+        guard OnePercentConfiguration.assetNameProblem(wanted) == nil else { return nil }
         return release.assets.first {
             $0.name == wanted && isAllowedURL($0.downloadURL, hosts: configuration.allowedHosts)
                 && isUnderRepository($0.downloadURL, repository: configuration.repository, kind: "releases/download")

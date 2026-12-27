@@ -117,7 +117,7 @@ extension OnePercentError: LocalizedError {
         case .responseTooLarge(let limit): t.text("error.responseTooLarge", t.bytes(limit))
         case .assetNotReady(let version): t.text("error.assetNotReady", version)
         case .badSize(let size): t.text("error.badSize", t.bytes(size))
-        case .sizeMismatch(let expected, let actual): t.text("error.sizeMismatch", t.bytes(expected), t.bytes(actual))
+        case .sizeMismatch(let expected, let actual): t.text("error.sizeMismatch", t.exactBytes(expected), t.exactBytes(actual))
         case .digestMismatch: t.text("error.digestMismatch")
         case .extractFailed(let reason): t.text("error.extractFailed", reason)
         case .archiveRejected(let problem): t.text("error.archiveRejected", problem.message(t))
@@ -214,18 +214,21 @@ extension ArchiveProblem {
         }
     }
 
+    /// 2026-12-27 (#57): 1 MB·1초보다 작은 상한이 "0" 으로 보였다.
+    private static func amount(_ value: UInt64) -> String { value == 0 ? "< 1" : String(value) }
+
     func message(_ t: L10n.Table) -> String {
         switch self {
         case .unreadableListing: t.text("archive.unreadable")
         case .empty: t.text("archive.empty")
         case .tooManyEntries(let count, let max): t.text("archive.tooManyEntries", String(count), String(max))
-        case .tooLarge(let mb): t.text("archive.tooLarge", String(mb))
+        case .tooLarge(let mb): t.text("archive.tooLarge", Self.amount(mb))
         case .outsideApp(let app): t.text("archive.outsideApp", app)
         case .linkedEntry(let app): t.text("archive.linkedEntry", app)
         case .unexpectedTopLevel(let app, let count): t.text("archive.unexpectedTopLevel", app, String(count))
-        case .extractedTooLarge(let mb): t.text("archive.extractedTooLarge", String(mb))
+        case .extractedTooLarge(let mb): t.text("archive.extractedTooLarge", Self.amount(mb))
         case .extractedTooManyItems(let max): t.text("archive.extractedTooManyItems", String(max))
-        case .extractionTimedOut(let seconds): t.text("archive.timedOut", String(seconds))
+        case .extractionTimedOut(let seconds): t.text("archive.timedOut", Self.amount(UInt64(max(0, seconds))))
         case .escapingLink(let app): t.text("archive.escapingLink", app)
         case .missingApp(let app): t.text("archive.missingApp", app)
         }

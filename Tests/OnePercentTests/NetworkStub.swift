@@ -13,6 +13,7 @@ final class NetworkStub: URLProtocol, @unchecked Sendable {
         var failAfterChunks: Int? = nil
         /// Send this many chunks, then wait until `release()`.
         var holdAfterChunks: Int? = nil
+        var headers: [String: String] = [:]
     }
 
     private static let lock = NSLock()
@@ -66,7 +67,7 @@ final class NetworkStub: URLProtocol, @unchecked Sendable {
         }
         let length = reply.contentLength ?? reply.body.count
         let response = HTTPURLResponse(url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
-                                       headerFields: ["Content-Length": String(length)])!
+                                       headerFields: ["Content-Length": String(length)].merging(reply.headers) { _, new in new })!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         let size = max(1, reply.chunkSize ?? max(reply.body.count, 1))
         let chunks = stride(from: 0, to: reply.body.count, by: size).map { reply.body.subdata(in: $0..<min($0 + size, reply.body.count)) }
