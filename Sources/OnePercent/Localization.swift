@@ -50,11 +50,13 @@ enum L10n {
             return formatter.string(from: NSNumber(value: min(max(fraction, 0), 1))) ?? "\(Int(fraction * 100))%"
         }
 
-        /// A date without the time, long style, in the table's language and the user's region.
-        func date(_ date: Date) -> String {
-            let region = Locale.current.region?.identifier
-            let identifier = language.contains("-") || region == nil ? language : "\(language)_\(region!)"
-            return date.formatted(Date.FormatStyle(date: .long, time: .omitted).locale(Locale(identifier: identifier)))
+        /// A date without the time, long style, in the table's language and the user's region (unless the language names its own, `pt-BR`).
+        /// 2026-12-28 (#59): `-` 만 보고 지역이 이미 있다고 여겨 `zh-Hans`·`zh-Hant` 에는 사용자 지역을 붙이지 않았다. 실측(macOS 27.2.1):
+        /// 대부분 같은 글이지만 체코·포르투갈·핀란드 등 11개 지역에서는 시스템이 숫자 날짜(`23. 12. 2026`)를 쓴다.
+        func date(_ date: Date, region: Locale.Region? = Locale.current.region) -> String {
+            var components = Locale.Language.Components(identifier: language)
+            if components.region == nil { components.region = region }
+            return date.formatted(Date.FormatStyle(date: .long, time: .omitted).locale(Locale(languageComponents: components)))
         }
     }
 

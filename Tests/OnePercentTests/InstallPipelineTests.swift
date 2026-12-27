@@ -296,7 +296,7 @@ import Testing
         let link = root.appendingPathComponent("identity/link.app")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: copy)
         #expect(!UpdateReplacement.copyMatchesIdentity(at: link, identity: identity))
-        #expect(!UpdateReplacement.isIntactCopy(at: copy, identity: identity, requirement: requirement), "real codesign refuses an unsigned copy")
+        #expect(try UpdateReplacement.isIntactCopy(at: copy, identity: identity, requirement: requirement) == false, "real codesign refuses an unsigned copy")
     }
 
     /// 2026-11-24 (#51, 0.2.0 리뷰 P2): 진짜 `codesign` 재검사가 `<App>.app.incoming` 이름의 사본에서도 통과하고 교체가 끝나는지.
@@ -320,10 +320,10 @@ import Testing
         let renamed = root.appendingPathComponent("staging/TestApp.app.incoming")
         try FileManager.default.createDirectory(at: renamed.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: incoming, to: renamed)
-        #expect(UpdateReplacement.isIntactCopy(at: renamed, identity: identity, requirement: requirement), "codesign passes on .app.incoming")
-        #expect(!UpdateReplacement.isIntactCopy(at: renamed, identity: identity, requirement: "identifier \"com.example.other\""))
+        #expect(try UpdateReplacement.isIntactCopy(at: renamed, identity: identity, requirement: requirement), "codesign passes on .app.incoming")
+        #expect(try UpdateReplacement.isIntactCopy(at: renamed, identity: identity, requirement: "identifier \"com.example.other\"") == false)
         try Data("x".utf8).write(to: renamed.appendingPathComponent("Contents/Resources-added"))
-        #expect(!UpdateReplacement.isIntactCopy(at: renamed, identity: identity, requirement: requirement), "a changed copy is refused")
+        #expect(try UpdateReplacement.isIntactCopy(at: renamed, identity: identity, requirement: requirement) == false, "a changed copy is refused")
 
         try UpdateReplacement.replaceAtomically(destination: installed, with: VerifiedUpdate(app: incoming, identity: identity),
                                                 requirement: requirement)   // verifyCopy nil → the real re-check

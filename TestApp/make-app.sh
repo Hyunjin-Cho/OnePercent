@@ -15,9 +15,10 @@
 # 2026-11-22: 오너 결정 A(전용 시험 앱). 개인 값은 이 파일에 적지 않는다 — 팀 ID 는 키체인의 "Developer ID Application" 이름에서
 # 읽고, 저장소는 인자로 받는다. 문구 묶음(OnePercent_OnePercent.bundle)을 Contents/Resources 에 복사한다(README "알아 둘 것").
 set -euo pipefail
+# Before the cd: a relative $0 is only right in the folder the script was called from (2026-12-28 #59).
+[ $# -ge 3 ] || { sed -n '3,13p' "$0"; exit 2; }
 cd "$(dirname "$0")"
 
-[ $# -ge 3 ] || { sed -n '3,13p' "$0"; exit 2; }
 VERSION="$1"; BUILD="$2"; REPOSITORY="$3"; shift 3
 ADHOC=0; PROFILE=""; PADDING=0; MIN_MACOS=14.0
 while [ $# -gt 0 ]; do

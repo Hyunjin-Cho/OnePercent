@@ -28,15 +28,16 @@ struct VerifiedIdentity: Equatable, Sendable {
 
 /// The three checks that need a real Apple signature. Tests swap only these; everything else always runs for real.
 /// 2026-11-13 (하늘키보드 #226 F-6): 예전엔 조립부가 시험에서 한 번도 실행되지 않았다. 이 셋만 바꿔 끼워 조립 순서를 실제로 돌린다.
+/// They throw when the check itself could not finish — that says nothing about the app.
 struct BundleChecks: Sendable {
-    var signedByTeam: @Sendable (_ app: URL, _ requirement: String) -> Bool
-    var codesignValid: @Sendable (_ app: URL, _ requirement: String) -> Bool
-    var notarizationAccepted: @Sendable (_ app: URL) -> Bool
+    var signedByTeam: @Sendable (_ app: URL, _ requirement: String) throws -> Bool
+    var codesignValid: @Sendable (_ app: URL, _ requirement: String) throws -> Bool
+    var notarizationAccepted: @Sendable (_ app: URL) throws -> Bool
 
     static let live = BundleChecks(
         signedByTeam: { BundleTrust.satisfies($0, requirement: $1) },
-        codesignValid: { ProcessRunner.run("/usr/bin/codesign", UpdateDecision.codesignArguments(appPath: $0.path, requirement: $1)).status == 0 },
-        notarizationAccepted: { ProcessRunner.run("/usr/sbin/spctl", ["-a", "-t", "exec", $0.path]).status == 0 })
+        codesignValid: { try ProcessRunner.accepts("/usr/bin/codesign", UpdateDecision.codesignArguments(appPath: $0.path, requirement: $1)) },
+        notarizationAccepted: { try ProcessRunner.accepts("/usr/sbin/spctl", ["-a", "-t", "exec", $0.path]) })
 }
 
 /// Signature checks through Security.framework — independent of the `codesign` tool.
@@ -70,6 +71,24 @@ enum BundleTrust {
 enum ProcessRunner {
     /// The status when the tool was stopped: the surrounding task was cancelled, or the tool took too long.
     static let stoppedStatus: Int32 = -2
+    /// The status when the tool could not be started.
+    static let notStartedStatus: Int32 = -1
+
+    /// Runs a tool whose exit status is a verdict: 0 is yes, anything else is no. Throws when there was no verdict — the tool
+    /// did not start, was cancelled, or took too long.
+    /// 2026-12-28 (#59): 제한 시간에 걸려 멈춘 것도 "서명이 잘못됨"·"공증 거절"로 기록돼, 진단 코드로 둘을 구별할 수 없었다.
+    static func accepts(_ executable: String, _ arguments: [String], timeLimit: TimeInterval = 5 * 60) throws -> Bool {
+        let result = run(executable, arguments, timeLimit: timeLimit)
+        let name = (executable as NSString).lastPathComponent
+        switch result.status {
+        case stoppedStatus:
+            try Task.checkCancellation()
+            throw OnePercentError.replaceFailed("\(name) did not finish within \(Int(timeLimit.rounded(.up))) seconds, so the check has no result")
+        case notStartedStatus:
+            throw OnePercentError.replaceFailed("\(name) could not be started: \(result.output)")
+        default: return result.status == 0
+        }
+    }
 
     /// 2026-12-27 (#57): 끝날 때까지 무조건 기다려서, 서명·공증 도구가 멈추면 취소도 안 되고 업데이트가 끝나지 않았다.
     /// 기다리는 동안 취소와 제한 시간을 본다.
@@ -82,7 +101,7 @@ enum ProcessRunner {
         task.standardError = pipe
         let ended = DispatchSemaphore(value: 0)
         task.terminationHandler = { _ in ended.signal() }
-        do { try task.run() } catch { return (-1, error.localizedDescription) }
+        do { try task.run() } catch { return (notStartedStatus, error.localizedDescription) }
         let output = PipeOutput(pipe)
         let started = ProcessInfo.processInfo.systemUptime
         while ended.wait(timeout: .now() + 0.05) == .timedOut {
@@ -181,11 +200,11 @@ enum UpdateVerifier {
         if info?["CFBundleIdentifier"] as? String != configuration.bundleIdentifier { failures.append(.bundleIdentifierMismatch) }
         // 2026-11-20 (리뷰 P2-3): 검사 사이마다 취소를 본다 — 서명·공증 검사는 수 초씩 걸린다.
         try Task.checkCancellation()
-        if !checks.signedByTeam(app, requirement) { failures.append(.notSignedByTeam) }
+        if try !checks.signedByTeam(app, requirement) { failures.append(.notSignedByTeam) }
         try Task.checkCancellation()
-        if !checks.codesignValid(app, requirement) { failures.append(.codeSignatureInvalid) }
+        if try !checks.codesignValid(app, requirement) { failures.append(.codeSignatureInvalid) }
         try Task.checkCancellation()
-        if !checks.notarizationAccepted(app) { failures.append(.notarizationRejected) }
+        if try !checks.notarizationAccepted(app) { failures.append(.notarizationRejected) }
         try Task.checkCancellation()
         if input.checkIncrease, let problem = UpdateDecision.increaseProblem(
             currentVersion: input.currentVersion, currentBuild: input.currentBuild,
@@ -253,6 +272,7 @@ enum UpdateVerifier {
 
     /// Unpacks while watching bytes on disk, item count and time; stops and deletes the partial result at the first limit.
     /// Between crossing a limit and stopping (0.05 s) a little more may be written, but the disk cannot be filled.
+    /// The time limit is about the tool: what this Mac spends measuring after the tool has finished does not count.
     /// `tool`/`arguments` are swapped only in tests (a slow fake unpacker).
     static func extractGuarded(zip: URL, into directory: URL, limits: ArchiveLimits, log: URL,
                                tool: String = "/usr/bin/ditto", arguments: [String]? = nil,
@@ -268,20 +288,25 @@ enum UpdateVerifier {
         task.standardOutput = output
         task.standardError = output
         // 2026-12-27 (#57): 벽시계가 아니라 켜져 있던 시간으로 잰다 — 시계가 맞춰지거나 Mac 이 잠들어도 결과가 달라지지 않는다.
+        // 2026-12-28 (#59): 도구가 끝난 시각을 따로 남긴다. 예전엔 끝난 뒤의 대기와 파일 세기까지 더해져, 제때 다 푼 앱도 시간 초과가 됐다.
+        let end = EndTime()
+        task.terminationHandler = { _ in end.mark() }
         let started = ProcessInfo.processInfo.systemUptime
         do { try task.run() } catch { throw OnePercentError.extractFailed(error.localizedDescription) }
+        func problemSoFar() -> ArchiveProblem? {
+            let usage = diskUsage(of: directory, stopAfter: limits.entries)
+            return UpdateArchive.extractionProblem(bytes: usage.bytes, items: usage.items,
+                                                   elapsed: (end.time ?? ProcessInfo.processInfo.systemUptime) - started, limits: limits)
+        }
         var stopReason: ArchiveProblem?
         var cancelled = false
-        while task.isRunning {
-            Thread.sleep(forTimeInterval: interval)
+        while !end.wait(interval) {
             if Task.isCancelled {
                 cancelled = true
                 ProcessRunner.stop(task)
                 break
             }
-            let usage = diskUsage(of: directory, stopAfter: limits.entries)
-            if let reason = UpdateArchive.extractionProblem(bytes: usage.bytes, items: usage.items,
-                                                            elapsed: ProcessInfo.processInfo.systemUptime - started, limits: limits) {
+            if let reason = problemSoFar() {
                 stopReason = reason
                 ProcessRunner.stop(task)
                 break
@@ -292,11 +317,7 @@ enum UpdateVerifier {
             for item in (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] { try? fm.removeItem(at: item) }
             throw CancellationError()
         }
-        if stopReason == nil {
-            let usage = diskUsage(of: directory, stopAfter: limits.entries)
-            stopReason = UpdateArchive.extractionProblem(bytes: usage.bytes, items: usage.items,
-                                                         elapsed: ProcessInfo.processInfo.systemUptime - started, limits: limits)
-        }
+        if stopReason == nil { stopReason = problemSoFar() }
         if let stopReason {
             for item in (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [] {
                 try? fm.removeItem(at: item)
@@ -308,6 +329,21 @@ enum UpdateVerifier {
             let text = (try? String(contentsOf: log, encoding: .utf8)) ?? ""
             throw OnePercentError.extractFailed(clip(text.trimmingCharacters(in: .whitespacesAndNewlines)))
         }
+    }
+
+    /// When a tool ended, by the clock that runs while the Mac is awake.
+    private final class EndTime: @unchecked Sendable {
+        private let lock = NSLock()
+        private let ended = DispatchSemaphore(value: 0)
+        private var uptime: TimeInterval?
+
+        var time: TimeInterval? { lock.withLock { uptime } }
+        func mark() {
+            lock.withLock { uptime = ProcessInfo.processInfo.systemUptime }
+            ended.signal()
+        }
+        /// Waits up to `seconds`. `true` once the tool has ended.
+        func wait(_ seconds: TimeInterval) -> Bool { ended.wait(timeout: .now() + seconds) == .success }
     }
 
     /// Bytes on disk (regular files: the larger of logical and allocated size; every item: its extended attributes)

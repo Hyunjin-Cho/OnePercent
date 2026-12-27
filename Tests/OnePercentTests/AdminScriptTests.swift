@@ -29,7 +29,7 @@ import Testing
     nonisolated static let onlyTwoMoves: Set<String> = ["backup", "place", "restore", "occupied", "raced-place", "backup-swapped"]
     nonisolated static let runs = steps.flatMap { step in
         (onlyTwoMoves.contains(step) ? [] : [Run(step: step, swaps: true)]) + [Run(step: step, swaps: false)]
-    } + ["swap-exit", "swap-raced", "swap-stuck"].map { Run(step: $0, swaps: true) }
+    } + ["swap-exit", "swap-raced", "swap-stuck", "swap-stuck-full"].map { Run(step: $0, swaps: true) }
 
     func writeBundle(_ url: URL, version: String, identity: VerifiedIdentity) throws {
         let fm = FileManager.default
@@ -169,11 +169,13 @@ import Testing
             (swap, """
             #!/bin/sh
             case "$OP_TEST_STEP" in
-            swap-raced|swap-stuck)
+            swap-raced|swap-stuck|swap-stuck-full)
                 # 맞바꾸기 바로 앞에서 다른 앱이 그 자리에 들어온다. swap-stuck 은 도로 맞바꾸는 것도 실패한다.
                 if [ ! -e "$OP_TEST_DEST.real" ]; then
                     /bin/mv "$OP_TEST_DEST" "$OP_TEST_DEST.real"; /bin/mv "$OP_TEST_OTHER" "$OP_TEST_DEST"
-                elif [ "$OP_TEST_STEP" = swap-stuck ]; then exit 1; fi ;;
+                elif [ "$OP_TEST_STEP" = swap-stuck ]; then exit 1
+                # 백업 자리까지 차 있으면 밀려난 앱은 staging 에 남는다 (2026-12-28 #59).
+                elif [ "$OP_TEST_STEP" = swap-stuck-full ]; then /bin/mkdir "$OP_TEST_BACKUP"; exit 1; fi ;;
             esac
             /usr/bin/osascript -l JavaScript -e "$OP_TEST_SWAP" "$@" || exit 1
             if [ "$OP_TEST_STEP" = swap-exit ]; then exit 1; fi
@@ -293,7 +295,11 @@ import Testing
                 #expect(version(script.destination) == "other-app", "what came in between is put back, not deleted")
             case "swap-stuck":
                 #expect(status == AdminReplacementScript.Exit.backupMismatch.rawValue && mode(script.staging) == nil)
-                #expect(version(script.backup) == "other-app" && version(script.destination) == "new", "kept as the backup the error names")
+                #expect(version(script.backup) == "other-app" && version(script.destination) == "new", "kept where the error says")
+                #expect("\(script.error(status: Int(status), message: ""))".contains(script.backup.lastPathComponent.prefix(8)))
+            case "swap-stuck-full":
+                #expect(status == AdminReplacementScript.Exit.displacedInStaging.rawValue && output.contains("displaced-in-staging"), "\(status) \(output)")
+                #expect(version(script.stagedApp) == "other-app" && version(script.destination) == "new", "kept in staging, not deleted")
             case "raced-place":
                 #expect(status == AdminReplacementScript.Exit.placeAndRestoreFailed.rawValue)
                 #expect(version(script.backup) == "old" && version(script.destination) == "other", "a raced folder is not overwritten")

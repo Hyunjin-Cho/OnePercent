@@ -17,6 +17,7 @@ import Testing
         var now = Date(timeIntervalSince1970: 1_800_000_000)
         var version = "1.0"
         var build: String? = "1"
+        var identifier: String? = Fixture.bundleID
         // 2026-11-20 (리뷰 P3-20): 기본값도 실제 /Applications·$TMPDIR 이 아니라 없는 임시 경로 — noteLaunch 의 정리가 실제 폴더를 훑지 않게.
         var temporary = FileManager.default.temporaryDirectory.appendingPathComponent("onepercent-harness-\(UUID().uuidString)")
         lazy var installed = temporary.appendingPathComponent("Applications/TestApp.app")
@@ -35,6 +36,7 @@ import Testing
             let environment = OnePercentUpdater.Environment(
                 currentVersion: { [self] _ in version },   // strong on purpose: the updater keeps its harness alive
                 currentBuild: { [unowned self] in build },
+                currentIdentifier: { [unowned self] in identifier },
                 runningBundleURL: { [unowned self] in self.installed },
                 applicationsDirectory: "/Applications",
                 temporaryDirectory: temporary,

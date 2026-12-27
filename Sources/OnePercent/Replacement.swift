@@ -104,7 +104,7 @@ enum UpdateReplacement {
         defer { try? stagingLock.close() }
         do { try fm.copyItem(at: verified.app, to: copy) }
         catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
-        let intact = verifyCopy?(copy, verified.identity) ?? isIntactCopy(at: copy, identity: verified.identity, requirement: requirement)
+        let intact = try verifyCopy?(copy, verified.identity) ?? isIntactCopy(at: copy, identity: verified.identity, requirement: requirement)
         guard intact else { throw OnePercentError.verificationFailed([.copyChanged]) }
         try whileReplacing(destination) {
             try beforeSwap?(destination)
@@ -122,10 +122,11 @@ enum UpdateReplacement {
             && info["CFBundleVersion"] as? String == identity.build
     }
 
-    /// Identity plus a deep, strict signature check against the same requirement as the first check.
-    static func isIntactCopy(at app: URL, identity: VerifiedIdentity, requirement: String) -> Bool {
+    /// Identity plus a deep, strict signature check against the same requirement as the first check. Throws when `codesign`
+    /// gave no answer.
+    static func isIntactCopy(at app: URL, identity: VerifiedIdentity, requirement: String) throws -> Bool {
         guard copyMatchesIdentity(at: app, identity: identity) else { return false }
-        return ProcessRunner.run("/usr/bin/codesign", UpdateDecision.codesignArguments(appPath: app.path, requirement: requirement)).status == 0
+        return try ProcessRunner.accepts("/usr/bin/codesign", UpdateDecision.codesignArguments(appPath: app.path, requirement: requirement))
     }
 
     /// Removes leftovers of an update that was interrupted (force quit, power loss): user-path staging copies next to
@@ -202,12 +203,14 @@ struct AdminReplacementScript {
         case stagingUnsafe = 78
         case placeFailedRestored = 79
         case placeAndRestoreFailed = 80
-        /// The item moved aside was not the one checked a moment before (a swap during the move).
+        /// The item moved aside was not the one checked a moment before (a swap during the move). It is at `backup`, unchecked.
         case backupMismatch = 81
         /// The installed app's folder is not protected, or the installed item is not this app.
         case destinationUnsafe = 82
         /// The installed app is no longer the version it was when the app asked for the password.
         case installedChanged = 83
+        /// Like ``backupMismatch``, but the item could not be moved to `backup` either: it is still at `stagedApp`.
+        case displacedInStaging = 84
     }
 
     let source: URL
@@ -344,10 +347,15 @@ struct AdminReplacementScript {
             # 맞바꾸는 순간 그 자리에 다른 항목이 있었다 — 도로 맞바꾸고 멈춘다.
             \(swap) "$staged" "$destination" >/dev/null 2>&1 || :
             [ "$(/usr/bin/stat -f '%i:%d' "$staged")" = "$staged_id" ] && changed
-            # 되돌리지도 못했으면, 밀려난 항목을 지우지 않고 백업 자리에 남긴다.
-            if [ ! -e "$backup" ] && [ ! -L "$backup" ] && \(move) -h "$staged" "$backup"; then cleanup; fi
-            printf '%s\\n' 'onepercent: backup-mismatch' >&2
-            exit \(Exit.backupMismatch.rawValue)
+            # 되돌리지도 못했으면, 밀려난 항목을 지우지 않고 백업 자리에 남긴다. 옮기지 못했으면 staging 에 둔 채로 그렇다고 알린다
+            # (2026-12-28 #59: 예전엔 둘 다 "백업은 여기"라고 해서, 없는 자리나 남의 파일을 되돌리라고 안내했다).
+            if [ ! -e "$backup" ] && [ ! -L "$backup" ] && \(move) -h "$staged" "$backup"; then
+                cleanup
+                printf '%s\\n' 'onepercent: backup-mismatch' >&2
+                exit \(Exit.backupMismatch.rawValue)
+            fi
+            printf '%s\\n' 'onepercent: displaced-in-staging' >&2
+            exit \(Exit.displacedInStaging.rawValue)
         fi
         # 여기부터는 맞바꾸기를 못 하는 볼륨: 옛 앱을 치우고 새 앱을 놓는다.
         # mv -h: 대상이 폴더를 가리키는 링크여도 따라 들어가지 않는다 — 폴더를 링크 이름으로 옮기는 것은 실패하고, 옛 앱이 그대로 남는다
@@ -407,12 +415,21 @@ struct AdminReplacementScript {
         case .copyChanged: .copyChanged
         case .stagingUnsafe: .stagingUnsafe
         case .placeFailedRestored: .placeFailedRestored
-        case .placeAndRestoreFailed, .backupMismatch:
+        // The only case where the script knows that the item at `backup` is the app it had checked.
+        case .placeAndRestoreFailed:
             .replaceRecoveryFailed(reason: message, backupPath: backup.path, destinationPath: destination.path)
+        case .backupMismatch: .replaceFailed(displacedItem(at: backup.path))
+        case .displacedInStaging: .replaceFailed(displacedItem(at: stagedApp.path) + " Only an administrator can open that folder.")
         case .destinationUnsafe: .replaceFailed("the app's folder is not protected, or the installed item is not this app")
         case .installedChanged: .replaceFailed("the installed app was changed by something else — try again")
         case nil: .replaceFailed(message)
         }
+    }
+
+    /// What to say about an item nobody has checked: where it is, never "your backup" and never "put it back".
+    private func displacedItem(at path: String) -> String {
+        "something else was in the app's place while it was being replaced. It was moved to \(path) and has not been checked: look at it "
+            + "before you use or delete it. If \(destination.path) is missing or does not open, download the app again."
     }
 
     /// POSIX single quotes.
