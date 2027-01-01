@@ -34,6 +34,15 @@ enum Fixture {
         return url
     }
 
+    static func signedApp(_ url: URL, version: String, build: String) throws -> URL {
+        let app = try Fixture.makeApp(url, version: version, build: build, extraInfo: ["CFBundleExecutable": Fixture.appName])
+        let executable = app.appendingPathComponent("Contents/MacOS/\(Fixture.appName)")
+        try FileManager.default.removeItem(at: executable)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executable)
+        guard tool("/usr/bin/codesign", ["--force", "--sign", "-", app.path]) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        return app
+    }
+
     /// A fake (unsigned) app bundle with an Info.plist and a marker file in `Contents/MacOS`.
     @discardableResult
     static func makeApp(_ url: URL, version: String, build: String, identifier: String = bundleID, marker: String = "code",

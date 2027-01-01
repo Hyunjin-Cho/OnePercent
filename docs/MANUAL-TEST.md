@@ -1,24 +1,31 @@
 # Manual test on a real Mac
 
-> **기준일:** 2026-12-28 · **Status:** partly run — see the result column. Fill it in (date, macOS version, OnePercent version, pass/fail, notes) each time.
+> **기준일:** 2027-01-01 · **Status:** partly run — see the result column. Fill it in (date, macOS version, OnePercent version, pass/fail, notes) each time.
 > 2026-11-22: 1, 5, 6, 7, 8, 9, 10, 11, 12, 13 pass — on the code **before 0.1.2**. **2, 3, 4, 4b** need a person: `sudo`, the administrator password prompt, a standard account.
 > 2026-11-24: 1 and 7 again on **0.1.2** (0.1.2 changed the replace step, #19): pass. First update of a real app, PomoLight 1.0 → a 1.9 rehearsal build: pass — see [Rehearsal with a real app](#rehearsal-with-a-real-app-pomolight).
 > 2026-11-24: on the **0.2.0** code (before tagging): 1 and the new **14** (a version this Mac cannot open) pass.
 > 2026-11-24: on the **0.2.1** code (before tagging; staging copy now `<App>.app.incoming`, #31/#51): 7 and 1 pass, and no Launch Services registration of the staging copy was left.
 > 2026-12-27: on the **0.2.3** code (before tagging; the user path now locks the installed app before the swap, #57): 1, 7 and the new **15** (two running copies) pass — a local 2.3 updated to the published 2.4 of the test repository. The administrator script now swaps in one step; 2–4 still need a person.
 > 2026-12-28: on the **0.2.4** code (before tagging, #59): 1, 5, 7 and 15 pass — a local 2.3 updated to the published 2.4 of the test repository. The administrator script changed only in what it reports after a failed swap; 2–4 still need a person.
-> Notarizing: any notarytool profile of the same Team works (profiles are per Apple account, not per app) — `make-app.sh … --notarize <profile>`.
-> Check a profile with `xcrun notarytool history --keychain-profile <profile>`; `security find-generic-password` does not see notarytool profiles and reports none.
+> 2027-01-01 · The test build uses the dedicated `onepercent-notary` Keychain profile. Never pass an account password or a profile name to the build.
 > 2026-11-20: the administrator path is **off by default** (`allowsAdministratorInstall = false`) until cases 2–4 pass. Turn it on in a test build for those cases.
 > 2026-11-22 (#8): the test repository must be **public** — OnePercent asks GitHub without signing in, and a private repository answers 404 ("No release was found").
 
 Automated tests cover everything except what needs a real signature, a real password prompt and a real relaunch. Run these with a real app that uses OnePercent, builds of it signed with Developer ID (the new one notarized), and a public test repository.
 
+## Signing and privacy
+
+2027-01-01 · Run `TestApp/setup-notary.command` in Terminal once. Generate a separate [app-specific password](https://support.apple.com/102654) named OnePercent. Enter it only at the secure prompt from [Apple notarytool](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool). Use the Apple account for the signing team. The profile separates the stored credentials and does not limit Apple account permissions to this app.
+
+`TestApp/make-app.sh` requires one Developer ID Application identity. It strips the packaged executable's debug map before signing and stops if the current home or build path remains. `--notarize` takes no value. It checks access before building, submits only to Apple, then staples and validates the ticket. It never publishes a release. Without that flag the script still supports the intentional unnotarized test in case 11.
+
+Check the ZIP with `onepercent-check` before publishing. Investigate any home path warning in the main executable. For manual runs the test log records versions, phases and error codes. Check paths and detailed error messages directly in Finder and in the app.
+
 ## Setup
 
 2026-11-22: `TestApp/` builds a ready-made test app, **OnePercentTestApp** (owner decision: a dedicated test app, so most cases run without anyone at the keyboard). Your own app works too (step 5).
 
-1. Build: `TestApp/make-app.sh VERSION BUILD owner/test-repo [--adhoc] [--notarize PROFILE] [--padding MB] [--min-macos VERSION]`
+1. Build: `TestApp/make-app.sh VERSION BUILD owner/test-repo [--adhoc] [--notarize] [--padding MB] [--min-macos VERSION]`
    → `TestApp/dist/VERSION/OnePercentTestApp.app` and `OnePercentTestApp_VERSION.zip`. Developer ID signed with the hardened runtime and a secure timestamp (the Team ID is read from the keychain's "Developer ID Application" identity). `--adhoc` signs ad-hoc (case 10), `--notarize` submits to Apple and staples, `--padding` adds random bytes so a download takes a while (cases 5, 6), `--min-macos` sets `LSMinimumSystemVersion` (case 14).
 2. The **old** build stays local (for example 1.0, build 1). Each **new** build is the latest release of a **public test repository** — tag = version, the ZIP attached.
 3. Drive it with the buttons, or with launch arguments: `open -n TestApp/dist/1.0/OnePercentTestApp.app --args --auto-install` (also `--check-only`, `--cancel-at 0.3` (nothing is installed if the download ends first; such a run does not count), `--allow-admin`; `-AppleLanguages "(ja)"` for case 13). Every step goes to `~/Library/Logs/OnePercentTestApp.log`.
@@ -58,7 +65,7 @@ Two things GitHub does (measured 2026-11-22):
 - **Old app:** a Debug build of PomoLight's tag `1.0` (ac3dcaf, OnePercent 0.1.2), launched with `POMO_UPDATE_TEST_REPO=Hyunjin-Cho/OnePercent-TestApp` (PomoLight's Debug-only switch to a test repository). The Debug build runs the same updater code; only its repository differs.
 - **New app:** PomoLight `main` (cba3695) with the version raised to 1.9 (build 2), built with PomoLight's own `Scripts/build_app.sh` (Developer ID), notarized and stapled, zipped with `ditto -c -k --norsrc --keepParent`, checked with `onepercent-check` and PomoLight's own limits (OK), then published as release `1.9` of the test repository — **not** a PomoLight release.
 - **Run:** the automatic check found 1.9 16 s after launch. Settings opened (⌘,) — the sheet showed "새 버전이 있어요. · 설치된 버전 1.0 · 최신 버전 1.9" — and **"새 버전 설치" pressed with the sheet still open** (PomoLight's own path; with a sheet up, macOS used to refuse to quit, see PomoLight's `QuitClosesSheets`). Five seconds later 1.9 was running from the same path, and Settings said "1.9로 업데이트했어요.".
-- **After:** bundle 1.9 (2), `codesign --verify --deep --strict` valid, "Notarized Developer ID", Team 6RH6FXY82P; nothing left next to the app or in `$TMPDIR`; no crash report. The 1.9 app, asked to quit by Apple Event with its Settings sheet open, quit at once.
+- **After:** bundle 1.9 (2), `codesign --verify --deep --strict` valid, "Notarized Developer ID", expected team verified; nothing left next to the app or in `$TMPDIR`; no crash report. The 1.9 app, asked to quit by Apple Event with its Settings sheet open, quit at once.
 - **Seen:** a Launch Services registration of the removed staging copy stayed — effect unknown, #31.
 - **Not covered:** the published 1.0 binary itself (it cannot be pointed at a test repository) and an app in `/Applications`. Both happen the first time a real 1.1 goes out: keep a copy of the published 1.0 and update it from there.
 - **Cleanup:** PomoLight stores its settings under `com.vismo.pomolight` — the Debug and 1.9 runs wrote there (it did not exist before the run), so that domain was removed afterwards. To repeat on a Mac where PomoLight is in use, save the domain first (`defaults export com.vismo.pomolight <file>`) and put it back afterwards (`defaults import`).

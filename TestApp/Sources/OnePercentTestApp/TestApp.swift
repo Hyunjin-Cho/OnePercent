@@ -72,8 +72,8 @@ enum Probe {
 
     static func launched() {
         let updated = updater.noteLaunch()
-        log("launch path=\(Bundle.main.bundlePath) justUpdatedTo=\(updated ?? "nil") admin=\(allowsAdministratorInstall) "
-            + "repository=\(configuration.repository) args=\(arguments.joined(separator: " "))")
+        // 2027-01-01: launch arguments, local paths and repository names stay out of the log.
+        log("launch justUpdatedTo=\(updated ?? "nil") admin=\(allowsAdministratorInstall)")
         // Case 13: the app's language and one OnePercent string in it.
         log("language=\(Bundle.main.preferredLocalizations.first ?? "?") text=\"\(OnePercentText.checkNow)\"")
         if let updated { log("text: \(OnePercentText.updated(to: updated))") }
@@ -91,7 +91,7 @@ enum Probe {
     }
 
     static func report(_ step: String) {
-        let error = updater.presentation.errorText.map { " error=\($0)" } ?? ""
+        let error = updater.lastError.map { " error=\($0.code)" } ?? ""
         // 2026-11-24 (#33): whether an install button would show — a version this Mac cannot open must not get one.
         log("\(step): phase=\(describe(updater.phase)) latest=\(updater.latestVersion ?? "nil") installButton=\(updater.presentation.showsInstallButton)\(error)")
     }

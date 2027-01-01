@@ -304,16 +304,8 @@ import Testing
     @Test func theRealRecheckPassesOnTheRenamedCopy() throws {
         let root = try Fixture.temporaryRoot("real-recheck")
         defer { try? FileManager.default.removeItem(at: root) }
-        func signedApp(_ url: URL, version: String, build: String) throws -> URL {
-            let app = try Fixture.makeApp(url, version: version, build: build, extraInfo: ["CFBundleExecutable": Fixture.appName])
-            let executable = app.appendingPathComponent("Contents/MacOS/\(Fixture.appName)")
-            try FileManager.default.removeItem(at: executable)
-            try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: executable)
-            #expect(Fixture.tool("/usr/bin/codesign", ["--force", "--sign", "-", app.path]) == 0, "ad-hoc signing")
-            return app
-        }
-        let installed = try signedApp(root.appendingPathComponent("Applications/TestApp.app"), version: "1.0", build: "1")
-        let incoming = try signedApp(root.appendingPathComponent("extract/TestApp.app"), version: "1.1", build: "2")
+        let installed = try Fixture.signedApp(root.appendingPathComponent("Applications/TestApp.app"), version: "1.0", build: "1")
+        let incoming = try Fixture.signedApp(root.appendingPathComponent("extract/TestApp.app"), version: "1.1", build: "2")
         let identity = VerifiedIdentity(bundleID: Fixture.bundleID, version: "1.1", build: "2")
         let requirement = "identifier \"\(Fixture.bundleID)\""
 

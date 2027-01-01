@@ -219,6 +219,7 @@ struct AdminReplacementScript {
     let staging: URL
     let backup: URL
     let identity: VerifiedIdentity
+    /// Check the old app against the signing identity before cleanup. Only the incoming copy needs a new ticket check.
     let requirement: String
     /// Info.plist values of the installed app, read right before the script starts. The script compares them again.
     var installedValues: [String: String] = [:]
@@ -317,7 +318,7 @@ struct AdminReplacementScript {
         [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$info")" = \(Self.shellQuote(identity.bundleID)) ] || reject
         [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$info")" = \(Self.shellQuote(identity.version)) ] || reject
         [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$info")" = \(Self.shellQuote(identity.build)) ] || reject
-        \(codesign) --verify --deep --strict --all-architectures \(Self.shellQuote("-R=" + requirement)) "$staged" || reject
+        \(codesign) --verify --deep --strict --all-architectures \(Self.shellQuote("-R=" + UpdateDecision.installRequirement(requirement))) "$staged" || reject
         # 2026-11-20 (보안 리뷰 P1-1): 소유자를 바꿔치기할 수 있는 옛 번들에서 읽지 않는다 — 이 스크립트를 실행하는 계정(관리자 경로에선 root:wheel).
         owner="$(/usr/bin/id -u):$(/usr/bin/id -g)" || reject
         /bin/chmod -R u-s,g-s,go-w "$staged" || reject

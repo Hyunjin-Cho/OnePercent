@@ -5,3 +5,21 @@
 xcuserdata/
 DerivedData/
 TestApp/dist/
+
+# Local credentials, certificates and signing material
+.env
+.env.*
+!.env.example
+*.[pP]8
+*.[pP]12
+*.[pP][fF][xX]
+*.[pP][eE][mM]
+*.key
+*.keychain
+*.keychain-db
+*.mobileprovision
+*.provisionprofile
+*.cer
+*.csr
+*.certSigningRequest
+.netrc

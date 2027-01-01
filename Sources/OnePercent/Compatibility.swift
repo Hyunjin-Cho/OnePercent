@@ -128,7 +128,7 @@ struct ExecutablePart: Equatable, Sendable {
         return (try? handle.read(upToCount: 4)) == Data([0xca, 0xfe, 0xba, 0xbf])   // FAT_MAGIC_64
     }
 
-    private static func executable(of app: URL) -> URL? {
+    static func executable(of app: URL) -> URL? {
         let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any]
         guard let name = info?["CFBundleExecutable"] as? String, !name.isEmpty, !name.contains("/") else { return nil }
         return app.appendingPathComponent("Contents/MacOS").appendingPathComponent(name)

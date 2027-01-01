@@ -261,7 +261,8 @@ import Testing
                 let log = (try? String(contentsOf: codesignLog, encoding: .utf8)) ?? ""
                 let lines = log.components(separatedBy: "\n")
                 #expect(log.contains(script.stagedApp.path) && !log.contains(script.source.path), "the elevated copy is what gets checked")
-                #expect(lines.contains("-R=" + requirement), "the same requirement as every other check")
+                #expect(lines.first { $0.hasPrefix("-R=") } == "-R=" + UpdateDecision.installRequirement(requirement))
+                #expect(lines.contains("-R=" + requirement), "the previous app needs the same signer for cleanup")
                 #expect(["--verify", "--deep", "--strict", "--all-architectures"].allSatisfy(lines.contains))
                 var error: NSDictionary?
                 let roundTrip = NSAppleScript(source: "return \(AdminReplacementScript.appleScriptLiteral(command))")?.executeAndReturnError(&error)

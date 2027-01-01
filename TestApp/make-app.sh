@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds OnePercentTestApp.app for docs/MANUAL-TEST.md and zips it the way OnePercent expects.
 #
-#   TestApp/make-app.sh VERSION BUILD OWNER/REPO [--adhoc] [--notarize PROFILE] [--padding MB] [--min-macos VERSION]
+#   TestApp/make-app.sh VERSION BUILD OWNER/REPO [--adhoc] [--notarize] [--padding MB] [--min-macos VERSION]
 #
 #   VERSION BUILD   CFBundleShortVersionString and CFBundleVersion (for example 1.1 2)
 #   OWNER/REPO      the public test repository the app checks
 #   --adhoc         sign ad-hoc instead of with Developer ID (case 10: wrong signer)
-#   --notarize P    submit to Apple's notary service with the notarytool keychain profile P, then staple
+#   --notarize      submit using the dedicated onepercent-notary Keychain profile, then staple
 #   --padding MB    add MB of random bytes so the download takes a while (cases 5 and 6)
 #   --min-macos V   LSMinimumSystemVersion (default 14.0) — case 14: a version this Mac cannot open
 #
@@ -20,14 +20,15 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION="$1"; BUILD="$2"; REPOSITORY="$3"; shift 3
-ADHOC=0; PROFILE=""; PADDING=0; MIN_MACOS=14.0
+readonly PROFILE=onepercent-notary
+ADHOC=0; NOTARIZE=0; PADDING=0; MIN_MACOS=14.0
 while [ $# -gt 0 ]; do
   case "$1" in
     --adhoc) ADHOC=1; shift ;;
-    --notarize) PROFILE="${2:?--notarize needs a keychain profile name}"; shift 2 ;;
+    --notarize) NOTARIZE=1; shift ;;
     --padding) PADDING="${2:?--padding needs a size in MB}"; shift 2 ;;
     --min-macos) MIN_MACOS="${2:?--min-macos needs a macOS version}"; shift 2 ;;
-    *) echo "unknown option $1"; exit 2 ;;
+    *) echo "Unexpected argument. --notarize takes no profile or password."; exit 2 ;;
   esac
 done
 # 2026-11-22 (#21): 무엇이든 지우기 전에 값을 검사한다. VERSION 은 rm -rf 경로(dist/$VERSION)에 들어간다 —
@@ -42,10 +43,21 @@ number_pattern='^[0-9]+$'
 NAME=OnePercentTestApp
 BUNDLE_ID="${BUNDLE_ID:-com.example.OnePercentTestApp}"
 
-IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/ {print $2; exit}')"
-[ -n "$IDENTITY" ] || { echo "✗ No Developer ID Application identity in the keychain"; exit 1; }
+[[ $REPOSITORY =~ ^[A-Za-z0-9_-]+/[A-Za-z0-9._-]+$ ]] || { echo "Expected owner/repository"; exit 2; }
+[[ $BUNDLE_ID =~ ^[A-Za-z0-9.-]+$ ]] || { echo "Invalid bundle identifier"; exit 2; }
+if [ "$NOTARIZE" = 1 ]; then
+  [ "$ADHOC" = 0 ] || { echo "Cannot notarize an ad-hoc build"; exit 2; }
+  xcrun notarytool history --keychain-profile "$PROFILE" >/dev/null 2>&1 || {
+    echo "Cannot access the dedicated profile. Check Keychain and network (docs/MANUAL-TEST.md)."
+    exit 1
+  }
+fi
+
+IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Developer ID Application/ {print $2}')"
+[[ -n $IDENTITY && $IDENTITY != *$'\n'* ]] || { echo "Expected one Developer ID Application identity"; exit 1; }
 TEAM="$(printf '%s' "$IDENTITY" | sed -E 's/.*\(([A-Z0-9]{10})\)$/\1/')"
 
+[[ $TEAM =~ ^[A-Z0-9]{10}$ ]] || { echo "Cannot read signing team"; exit 1; }
 echo "▸ Building (release)…"
 swift build -c release --product "$NAME" >/dev/null
 BIN="$(swift build -c release --show-bin-path)"
@@ -53,9 +65,19 @@ BIN="$(swift build -c release --show-bin-path)"
 OUT="dist/$VERSION"
 APP="$OUT/$NAME.app"
 [ "$(dirname "$OUT")" = dist ] || { echo "✗ refusing to replace $OUT (not directly inside dist/)"; exit 1; }
+[ ! -L dist ] || { echo "Refusing a linked dist folder"; exit 1; }
 rm -rf "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/$NAME" "$APP/Contents/MacOS/$NAME"
+# SwiftPM's linker records local object paths in the debug map. Strip only the packaged copy.
+EXE="$APP/Contents/MacOS/$NAME"
+cp "$BIN/$NAME" "$EXE"
+xcrun strip -S "$EXE"
+if LC_ALL=C /usr/bin/grep -aFq -e "$HOME/" -e "$(pwd -P)/" "$EXE"; then
+  echo "Local build paths remain in the executable. Stopping before signing."
+  exit 1
+else
+  [ "$?" = 1 ] || exit 1
+fi
 cp -R "$BIN/OnePercent_OnePercent.bundle" "$APP/Contents/Resources/"
 # Random, so the ZIP cannot shrink it.
 [ "$PADDING" -gt 0 ] && dd if=/dev/urandom of="$APP/Contents/Resources/padding.bin" bs=1048576 count="$PADDING" 2>/dev/null
@@ -88,8 +110,8 @@ else
 fi
 codesign --verify --deep --strict "$APP"
 
-if [ -n "$PROFILE" ]; then
-  echo "▸ Notarizing with profile $PROFILE (waits for Apple)…"
+if [ "$NOTARIZE" = 1 ]; then
+  echo "▸ Notarizing (waits for Apple)…"
   ditto -c -k --norsrc --keepParent "$APP" "$OUT/notary.zip"
   xcrun notarytool submit "$OUT/notary.zip" --keychain-profile "$PROFILE" --wait
   rm -f "$OUT/notary.zip"
@@ -100,4 +122,3 @@ fi
 ditto -c -k --norsrc --keepParent "$APP" "$OUT/${NAME}_$VERSION.zip"
 echo "✓ $APP"
 echo "✓ $OUT/${NAME}_$VERSION.zip ($(stat -f %z "$OUT/${NAME}_$VERSION.zip") bytes)"
-codesign -dv "$APP" 2>&1 | grep -E "^(Identifier|Authority|TeamIdentifier|Timestamp)=" | head -4 || true
