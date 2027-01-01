@@ -57,8 +57,8 @@ public struct OnePercentConfiguration: Sendable {
     public var allowedHosts: Set<String>
     /// Allow the administrator-password install (an app the user cannot write, for example installed with `sudo` or used
     /// from a standard account). Default: `false`.
-    /// 2027-01-01: 관리자 계정에서 인증·취소·기본 거절을 확인했다. 표준 계정 검증
-    /// (docs/MANUAL-TEST.md 3번) 전까지 기본으로 끈다. 꺼져 있으면 앱 안 설치 대신 릴리스 페이지에서 직접 바꾸라고 안내한다.
+    /// 2027-01-01: 관리자·표준 계정에서 확인했다(docs/MANUAL-TEST.md 2–4b).
+    /// 앱이 명시적으로 켠 경우에만 관리자 인증을 요청한다. 꺼져 있으면 릴리스 페이지로 안내한다.
     public var allowsAdministratorInstall: Bool
     /// A repository to use **instead** of ``repository`` while testing. Set it only inside your own `#if DEBUG`;
     /// OnePercent also ignores it unless it was itself built for debugging. Signature, notarization and version checks still apply.

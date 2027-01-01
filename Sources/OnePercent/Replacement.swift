@@ -186,7 +186,7 @@ enum UpdateReplacement {
 /// 이동이라, 그 사이 전원이 끊기면 앱 자리가 비었다. 맞바꾸기를 못 하는 볼륨에서만 예전 방식을 쓴다 — 그때 백업은 응용 프로그램
 /// 폴더에 두고, 성공 뒤 staging 안으로 옮겨 파일 번호를 확인한 다음 지운다. staging 이 설치 위치와 같은 볼륨이어야 하므로(아래 검사)
 /// 실제로는 언제나 시동 디스크의 APFS 이고, APFS 는 맞바꾸기를 지원한다.
-/// 2027-01-01: 실제 관리자 계정에서 인증·취소 통과. 표준 계정은 docs/MANUAL-TEST.md 3번에 남겨 둔다.
+/// 2027-01-01: 관리자 계정의 승인·취소와 표준 계정에서 별도 관리자 인증을 거친 교체를 확인했다(docs/MANUAL-TEST.md 2–4).
 struct AdminReplacementScript {
     struct Commands {
         var copy = "/usr/bin/ditto"
