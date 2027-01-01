@@ -4,6 +4,9 @@
 
 ## Unreleased — 2027-01-01
 
+- For user-owned updates on volumes supporting directory clones and atomic exchange, keep a temporary copy until launch. On explicit loader format or architecture failures, verify both copies and restore the previous app only if the installation is unchanged. This does not roll back after a successful launch, a later crash, a permission refusal or an administrator install.
+- Verified the system administrator prompt, cancellation and the default refusal on an administrator account. The standard-account test remains open. The default remains off.
+
 - Require a notarization ticket in addition to Gatekeeper acceptance. Verify the ticket again on the staged copy before installation.
 - Refuse credentials in download and redirect URLs. Disable credential and cookie stores, and redact malformed redirect targets and tool output.
 - Retry a temporary busy or resource error when reopening once after checking trust again. A denied launch or a refused quit is not retried.

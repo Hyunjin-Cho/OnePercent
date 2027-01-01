@@ -88,27 +88,33 @@ enum UpdateReplacement {
     /// 실행되면 그쪽 시작 정리(10분 기준)가 진행 중인 사본을 지워 교체가 실패했다(실측: 1시간 전 빌드 → 나이 3601초 → 삭제).
     /// 새로 만든 폴더는 나이가 지금부터 시작하므로 removeLeftovers 의 10분 보호가 이 사본에도 통한다.
     /// `beforeSwap` gets the last word right before the swap, while no other running copy can replace the app (it throws to refuse).
+    @discardableResult
     static func replaceAtomically(destination: URL, with verified: VerifiedUpdate, requirement: String,
-                                  verifyCopy: ((URL, VerifiedIdentity) -> Bool)? = nil,
-                                  beforeSwap: ((URL) throws -> Void)? = nil) throws {
+                                  retainPrevious: Bool = false, verifyCopy: ((URL, VerifiedIdentity) -> Bool)? = nil,
+                                  beforeSwap: ((URL) throws -> Void)? = nil) throws -> LaunchRecovery? {
         let fm = FileManager.default
         let staging = destination.deletingLastPathComponent()
             .appendingPathComponent(stagingPrefix(for: destination) + UUID().uuidString)
         let copy = staging.appendingPathComponent(stagedCopyName(for: destination))
-        do { try fm.createDirectory(at: staging, withIntermediateDirectories: false) }
+        do { try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]) }
         catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
-        defer { try? fm.removeItem(at: staging) }
+        var retained = false
+        defer { if !retained { try? fm.removeItem(at: staging) } }
         let stagingLock: FileHandle
         do { stagingLock = try lockDirectory(staging) }
         catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
-        defer { try? stagingLock.close() }
+        defer { if !retained { try? stagingLock.close() } }
         do { try fm.copyItem(at: verified.app, to: copy) }
         catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
         let intact = try verifyCopy?(copy, verified.identity) ?? isIntactCopy(at: copy, identity: verified.identity, requirement: requirement)
         guard intact else { throw OnePercentError.verificationFailed([.copyChanged]) }
-        try whileReplacing(destination) {
+        return try whileReplacing(destination) {
+            let backup = retainPrevious ? LaunchRecovery.capture(installed: destination, incomingCopy: copy, identity: verified.identity,
+                                                                 staging: staging, lock: stagingLock) : nil
             try beforeSwap?(destination)
             do { _ = try fm.replaceItemAt(destination, withItemAt: copy) } catch { throw OnePercentError.replaceFailed(error.localizedDescription) }
+            retained = backup != nil
+            return backup
         }
     }
 
@@ -180,7 +186,7 @@ enum UpdateReplacement {
 /// 이동이라, 그 사이 전원이 끊기면 앱 자리가 비었다. 맞바꾸기를 못 하는 볼륨에서만 예전 방식을 쓴다 — 그때 백업은 응용 프로그램
 /// 폴더에 두고, 성공 뒤 staging 안으로 옮겨 파일 번호를 확인한 다음 지운다. staging 이 설치 위치와 같은 볼륨이어야 하므로(아래 검사)
 /// 실제로는 언제나 시동 디스크의 APFS 이고, APFS 는 맞바꾸기를 지원한다.
-/// ⚠️ 실제 관리자 계정에서의 동작은 실기 확인 항목이다(하늘키보드에서도 미검증 — #90·#226).
+/// 2027-01-01: 실제 관리자 계정에서 인증·취소 통과. 표준 계정은 docs/MANUAL-TEST.md 3번에 남겨 둔다.
 struct AdminReplacementScript {
     struct Commands {
         var copy = "/usr/bin/ditto"

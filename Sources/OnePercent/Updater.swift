@@ -708,9 +708,11 @@ public final class OnePercentUpdater {
             return
         }
         let workDir = environment.temporaryDirectory.appendingPathComponent(workPrefix + UUID().uuidString, isDirectory: true)
+        let previousTag = store.object(forKey: keys.installedTag) as? String
+        var recovery: LaunchRecovery?
         var placedBuild: String?
         var failure: Error?
-        do { placedBuild = try await place(update, at: target, ownIdentifier: ownIdentifier, workDir: workDir) } catch { failure = error }
+        do { (placedBuild, recovery) = try await place(update, at: target, ownIdentifier: ownIdentifier, workDir: workDir) } catch { failure = error }
         if placedBuild != nil { rememberTag(of: update, at: target) }
         // 재실행은 앱을 끝내므로 그 전에 지운다(2026-11-07 하늘키보드 #176 F-7).
         // 2026-12-27 (#57): 큰 앱(파일 5만 개)은 지우는 데 3.7초가 걸렸다 — 메인 액터 밖에서 지우고 기다린다.
@@ -723,7 +725,26 @@ public final class OnePercentUpdater {
                 failure = error
             } catch {
                 failure = OnePercentError.relaunchFailed(error.localizedDescription)
+                if let recovery, LaunchRecovery.shouldRestore(error) {
+                    let requirement = installRequirement
+                    let restored = await Task.detached(priority: .userInitiated) {
+                        recovery.restore(at: target, requirement: requirement)
+                    }.value
+                    if restored {
+                        placedBuild = nil
+                        failure = OnePercentError.placeFailedRestored
+                        if store.object(forKey: keys.installedTag) as? String == update.tag {
+                            if let previousTag { store.set(previousTag, forKey: keys.installedTag) }
+                            else { store.removeObject(forKey: keys.installedTag) }
+                        }
+                        needsRecheck = true
+                    }
+                }
             }
+            if let recovery {
+                await Task.detached(priority: .userInitiated) { recovery.discard() }.value
+            }
+            if failure == nil { do { try environment.finishRelaunch() } catch { failure = error } }
         }
         guard let failure else { return }
         let described = Self.describe(failure)
@@ -754,9 +775,9 @@ public final class OnePercentUpdater {
         store.set(update.tag, forKey: keys.installedTag)
     }
 
-    /// Downloads, verifies and puts `update` in place of `target`. Returns the build that was placed.
+    /// Downloads, verifies and puts `update` in place of `target`. Returns the installed build and any short-lived recovery copy.
     /// `ownIdentifier`: the running app's bundle ID, which may differ from the configured one (a debug build).
-    private func place(_ update: AvailableUpdate, at target: URL, ownIdentifier: String?, workDir: URL) async throws -> String {
+    private func place(_ update: AvailableUpdate, at target: URL, ownIdentifier: String?, workDir: URL) async throws -> (String, LaunchRecovery?) {
         try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
         let workLock = try UpdateReplacement.lockDirectory(workDir)
         defer { try? workLock.close() }
@@ -788,13 +809,15 @@ public final class OnePercentUpdater {
         let configuration = configuration
         // Recheck notarization on the actual staged copy, including after the administrator prompt.
         let requirement = installRequirement
+        var recovery: LaunchRecovery?
         switch environment.strategy(target) {
         case .adminPrompt where !configuration.allowsAdministratorInstall:
             throw OnePercentError.administratorInstallDisabled
         case .userAtomic:
             let verifyCopy = environment.verifyCopy
-            try await Task.detached(priority: .userInitiated) {
-                try UpdateReplacement.replaceAtomically(destination: target, with: verified, requirement: requirement, verifyCopy: verifyCopy,
+            recovery = try await Task.detached(priority: .userInitiated) {
+                try UpdateReplacement.replaceAtomically(destination: target, with: verified, requirement: requirement,
+                                                        retainPrevious: true, verifyCopy: verifyCopy,
                                                         beforeSwap: {
                     try UpdateDecision.requireNewer(than: $0, alsoKnownAs: ownIdentifier, version: verified.publicVersion,
                                                     build: verified.identity.build, configuration: configuration)
@@ -816,7 +839,7 @@ public final class OnePercentUpdater {
             }
         }
         onePercentLog.notice("update \(update.tag, privacy: .public) installed — reopening")
-        return verified.identity.build
+        return (verified.identity.build, recovery)
     }
 
     /// The app on disk is `update` or newer already — another running copy of this app put it there. Then this copy only has
@@ -908,6 +931,7 @@ extension OnePercentUpdater {
         var verifyCopy: (@Sendable (URL, VerifiedIdentity) -> Bool)?
         var adminReplace: @MainActor (AdminReplacementScript) throws -> String?
         var relaunch: @MainActor (URL) async throws -> Void
+        var finishRelaunch: @MainActor () throws -> Void = {}
         /// The wait before the first background check after ``OnePercentUpdater/startAutomaticChecks()``.
         var firstCheckDelay: Duration = .seconds(15)
         /// This Mac, for the "can the new version run here" check (#33).
@@ -950,6 +974,8 @@ extension OnePercentUpdater {
                             else { continuation.resume() }
                         }
                     }
+                },
+                finishRelaunch: {
                     NSApp.terminate(nil)
                     // 2026-11-20 (리뷰 P2-5b): terminate 가 돌아왔다 = 앱이 종료를 거부했다. 새 앱은 이미 떠 있다.
                     throw OnePercentError.quitCancelled
