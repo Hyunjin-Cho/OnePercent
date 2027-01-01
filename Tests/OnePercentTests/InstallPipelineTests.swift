@@ -265,12 +265,15 @@ import Testing
             let incoming = try Fixture.makeApp(folder.appendingPathComponent("extract/TestApp.app"), version: "1.1", build: "999", marker: "new")
             var checked: [URL] = []
             var installedDuringCheck: String?
-            let thrown = (try? UpdateReplacement.replaceAtomically(destination: installed, with: VerifiedUpdate(app: incoming, identity: identity),
-                                                                    requirement: requirement) { copy, expected in
-                checked.append(copy)
-                installedDuringCheck = Fixture.marker(installed)
-                return accept && expected == identity
-            }) == nil
+            var thrown = false
+            do {
+                try UpdateReplacement.replaceAtomically(destination: installed, with: VerifiedUpdate(app: incoming, identity: identity),
+                                                         requirement: requirement) { copy, expected in
+                    checked.append(copy)
+                    installedDuringCheck = Fixture.marker(installed)
+                    return accept && expected == identity
+                }
+            } catch { thrown = true }
             // 2026-11-22 (#19): 사본은 설치된 앱 옆의 새 staging 폴더 안에 있다.
             let stagingFolder = checked.first?.deletingLastPathComponent()
             #expect(checked.count == 1 && checked[0].path != incoming.path
