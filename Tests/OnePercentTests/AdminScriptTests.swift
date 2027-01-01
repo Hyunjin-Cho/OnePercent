@@ -4,7 +4,7 @@ import Testing
 @testable import OnePercent
 
 /// Runs the administrator script's real shell command against temporary bundles (no administrator rights involved).
-/// Failures are injected only at the external-command boundary.
+/// Inject failures at command boundaries and interrupt only the temporary installer shell.
 /// 2026-11-20: 하늘키보드 `UpdateReplacementTests`(#176·#226) 를 옮겼다. 안내 문장 대신 종료 코드를 본다.
 @Suite @MainActor struct AdminScriptTests {   // NSAppleScript 는 메인 스레드 전용 — 병렬로 부르면 실패했다(2026-11-20)
     let identity = VerifiedIdentity(bundleID: Fixture.bundleID, version: "1.1", build: "200")
@@ -13,23 +13,12 @@ import Testing
     nonisolated static let rejections: Set<String> = ["swapped-id", "swapped-version", "swapped-build", "swapped-signature",
                                           "tampered-after-copy", "linked-copy", "real-codesign", "linked-destination", "unsafe-parent",
                                           "unprotected-folder", "not-this-app", "installed-changed"]
-    nonisolated static let successes: Set<String> = ["real", "modes", "acl", "cleanup", "sticky-parent", "private-tmp", "backup-swapped",
-                                         "backup-link", "swapped-before-backup", "swap-exit"]
-    nonisolated static let steps = ["real", "modes", "acl", "copy", "backup", "place", "restore", "occupied", "cleanup",
-                        "sticky-parent", "private-tmp", "prestaged", "raced-place", "backup-swapped", "backup-link", "swapped-before-backup"]   // 끝의 둘은 2026-12-27 (#57) 까지 빠져 있었다
-        + rejections.sorted()
-
-    /// 2026-12-27 (#57): 새 앱과 옛 앱을 한 번에 맞바꾸는 길과, 그걸 못 하는 볼륨의 두 번 이동을 모두 돌린다.
-    struct Run: Sendable, CustomTestStringConvertible {
-        let step: String
-        let swaps: Bool
-        var testDescription: String { step + (swaps ? "" : " (two moves)") }
-    }
-    /// About the moves themselves, which a swap does not make.
-    nonisolated static let onlyTwoMoves: Set<String> = ["backup", "place", "restore", "occupied", "raced-place", "backup-swapped"]
-    nonisolated static let runs = steps.flatMap { step in
-        (onlyTwoMoves.contains(step) ? [] : [Run(step: step, swaps: true)]) + [Run(step: step, swaps: false)]
-    } + ["swap-exit", "swap-raced", "swap-stuck", "swap-stuck-full"].map { Run(step: $0, swaps: true) }
+    nonisolated static let successes: Set<String> = ["real", "modes", "acl", "cleanup", "sticky-parent", "private-tmp",
+                                                     "backup-link", "swapped-before-backup", "swap-exit"]
+    nonisolated static let steps = successes.sorted() + rejections.sorted() + [
+        "copy", "prestaged", "swap-raced", "swap-stuck", "swap-stuck-full", "swap-failed", "swap-noop",
+        "swap-changed", "swap-unconfirmed", "stop-before", "stop-after"
+    ]
 
     func writeBundle(_ url: URL, version: String, identity: VerifiedIdentity) throws {
         let fm = FileManager.default
@@ -61,8 +50,7 @@ import Testing
         return String(decoding: data, as: UTF8.self)
     }
 
-    @Test(arguments: runs) func step(_ run: Run) throws {
-        let step = run.step
+    @Test(arguments: steps) func step(_ step: String) throws {
         let fm = FileManager.default
         let root = try Fixture.temporaryRoot("admin-\(step)")
         defer { try? fm.removeItem(at: root) }
@@ -120,7 +108,7 @@ import Testing
             try fm.createDirectory(at: protected, withIntermediateDirectories: true)
             try fm.createSymbolicLink(at: script.backup, withDestinationURL: protected)
         }
-        let copy = root.appendingPathComponent("copy.sh"), move = root.appendingPathComponent("move.sh")
+        let copy = root.appendingPathComponent("copy.sh")
         let remove = root.appendingPathComponent("remove.sh"), codesign = root.appendingPathComponent("codesign.sh")
         let swap = root.appendingPathComponent("swap.sh")
         let modeLog = root.appendingPathComponent("staging-mode.log"), codesignLog = root.appendingPathComponent("codesign.log")
@@ -135,21 +123,6 @@ import Testing
             modes) /usr/bin/ditto "$1" "$2" || exit 1; /bin/chmod 6775 "$2/Contents/MacOS/app"; exit 0 ;;
             esac
             exec /usr/bin/ditto "$@"
-            """),
-            (move, """
-            #!/bin/sh
-            if [ "$1" = "-h" ]; then shift; fi
-            if [ "$OP_TEST_STEP" = backup ] && [ "$2" = "$OP_TEST_BACKUP" ]; then exit 72; fi
-            if { [ "$OP_TEST_STEP" = place ] || [ "$OP_TEST_STEP" = restore ] || [ "$OP_TEST_STEP" = occupied ]; } && [ "$1" = "$OP_TEST_STAGE" ]; then
-                if [ "$OP_TEST_STEP" = occupied ]; then /bin/mkdir -p "$2"; printf other > "$2/version"; fi
-                exit 73
-            fi
-            if [ "$OP_TEST_STEP" = restore ] && [ "$1" = "$OP_TEST_BACKUP" ]; then exit 74; fi
-            if [ "$OP_TEST_STEP" = raced-place ] && [ "$1" = "$OP_TEST_STAGE" ]; then /bin/mkdir -p "$2"; printf other > "$2/version"; fi
-            if [ "$OP_TEST_STEP" = backup-swapped ] && [ "$1" = "$OP_TEST_BACKUP" ] && [ "$2" = "$OP_TEST_RETIRED" ]; then
-                /bin/mv "$1" "$1.real"; /bin/mkdir -p "$1"; printf foreign > "$1/version"
-            fi
-            exec /bin/mv -h "$@"
             """),
             (remove, """
             #!/bin/sh
@@ -169,6 +142,9 @@ import Testing
             (swap, """
             #!/bin/sh
             case "$OP_TEST_STEP" in
+            swap-failed) exit 1 ;;
+            swap-noop) exit 0 ;;
+            swap-changed) /bin/mv "$OP_TEST_DEST" "$OP_TEST_DEST.real"; /bin/mv "$OP_TEST_OTHER" "$OP_TEST_DEST"; exit 1 ;;
             swap-raced|swap-stuck|swap-stuck-full)
                 # 맞바꾸기 바로 앞에서 다른 앱이 그 자리에 들어온다. swap-stuck 은 도로 맞바꾸는 것도 실패한다.
                 if [ ! -e "$OP_TEST_DEST.real" ]; then
@@ -179,6 +155,7 @@ import Testing
             esac
             /usr/bin/osascript -l JavaScript -e "$OP_TEST_SWAP" "$@" || exit 1
             if [ "$OP_TEST_STEP" = swap-exit ]; then exit 1; fi
+            if [ "$OP_TEST_STEP" = swap-unconfirmed ]; then /bin/mv "$1" "$1.saved"; fi
             """),
         ]
         for (url, text) in stubs {
@@ -188,19 +165,25 @@ import Testing
         var commands: AdminReplacementScript.Commands = switch step {
         case "real", "acl", "sticky-parent", "private-tmp", "backup-link": .init(codesign: codesign.path)
         case "real-codesign": .init()
-        default: .init(copy: copy.path, move: move.path, remove: remove.path, codesign: codesign.path)
+        default: .init(copy: copy.path, remove: remove.path, codesign: codesign.path)
         }
         // 시험은 root 가 아니므로, 보호 폴더의 주인으로 이 사용자를 쓴다. "unprotected-folder" 만 제품 값(root)을 쓴다.
         commands.protectedOwner = step == "unprotected-folder" ? 0 : getuid()
-        if !run.swaps { commands.swap = ["/usr/bin/false"] } else if step.hasPrefix("swap-") { commands.swap = [swap.path] }
-        let command = script.shellCommand(commands: commands)
+        if step.hasPrefix("swap-") { commands.swap = [swap.path] }
+        var command = script.shellCommand(commands: commands)
+        // Stop only our disposable shell, on either side of the real rename. Never signal the test runner.
+        if step == "stop-before" || step == "stop-after" {
+            let exchange = commands.swap.map(AdminReplacementScript.shellQuote).joined(separator: " ")
+            let call = try #require(command.range(of: exchange + #" "$staged" "$destination" >/dev/null 2>&1 || :"#))
+            command.insert(contentsOf: "\nkill -KILL \"$$\"\n", at: step == "stop-before" ? call.lowerBound : call.upperBound)
+        }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         task.arguments = ["-c", command]
         task.currentDirectoryURL = root
         task.environment = ProcessInfo.processInfo.environment.merging([
-            "OP_TEST_STEP": step, "OP_TEST_STAGE": script.stagedApp.path, "OP_TEST_BACKUP": script.backup.path,
-            "OP_TEST_STAGING": script.staging.path, "OP_TEST_RETIRED": script.retiredBackup.path,
+            "OP_TEST_STEP": step, "OP_TEST_BACKUP": script.backup.path,
+            "OP_TEST_STAGING": script.staging.path,
             "OP_TEST_MODE_LOG": modeLog.path, "OP_TEST_CODESIGN_LOG": codesignLog.path,
             "OP_TEST_DEST": script.destination.path, "OP_TEST_OTHER": other.path, "OP_TEST_SWAP": AdminReplacementScript.Commands.swapSource,
         ]) { _, new in new }
@@ -231,19 +214,17 @@ import Testing
             #expect(status != 0 && version(script.destination) == "old")
             #expect((try? Data(contentsOf: script.staging.appendingPathComponent("planted"))) == Data("planted".utf8)
                     && mode(script.stagedApp) == nil && mode(script.backup) == nil, "someone else's staging is left alone")
-        } else if step == "backup-link", !run.swaps {
-            // 2026-12-27 (#57): 목록에 빠져 한 번도 돌지 않던 경우다. 폴더를 링크 이름으로 옮기는 것은 실패한다(ENOTDIR) — 옛 앱이 그대로 남는다.
-            #expect(status == 1 && version(script.destination) == "old" && mode(script.staging) == nil, "\(status) \(output)")
-            #expect(((try? fm.contentsOfDirectory(atPath: protected.path)) ?? ["?"]).isEmpty, "nothing was moved into the linked folder (mv -h)")
+        } else if step == "stop-before" || step == "stop-after" {
+            #expect(task.terminationReason == .uncaughtSignal && status == SIGKILL)
+            #expect(version(script.destination) == (step == "stop-before" ? "old" : "new"))
+            #expect(version(script.stagedApp) == (step == "stop-before" ? "new" : "old"))
+            #expect(mode(script.staging) == 0o700 && mode(script.backup) == nil)
         } else if Self.successes.contains(step) {
             #expect(status == 0 && version(script.destination) == "new", "\(step): \(status) \(output)")
             switch step {
             case "cleanup":
-                #expect(version(run.swaps ? script.stagedApp : script.retiredBackup) == "old" && output.contains("backup-cleanup-failed"))
+                #expect(version(script.stagedApp) == "old" && output.contains("backup-cleanup-failed"))
                 #expect(mode(script.backup) == nil)
-            case "backup-swapped":
-                #expect(version(script.backup) == "foreign" && output.contains("backup-cleanup-failed"), "a swapped-in folder is put back, not deleted")
-                #expect(version(URL(fileURLWithPath: script.backup.path + ".real")) == "old")
             case "backup-link":
                 #expect(((try? fm.contentsOfDirectory(atPath: protected.path)) ?? ["?"]).isEmpty, "nothing was moved into the linked folder (mv -h)")
             case "swapped-before-backup":
@@ -269,23 +250,15 @@ import Testing
                 #expect(error == nil && roundTrip?.stringValue == command, "AppleScript literal round trip")
                 #expect(NSAppleScript(source: script.appleScriptSource)?.compileAndReturnError(&error) == true && error == nil, "the real script compiles")
                 let real = script.shellCommand()
-                let order = ["/usr/bin/codesign", "/bin/chmod -R u-s,g-s,go-w", "/bin/chmod -RN", "/usr/sbin/chown -hR", "-h \"$destination\" \"$backup\""]
-                    .map { real.range(of: $0)?.lowerBound }
-                #expect(!order.contains(nil) && zip(order, order.dropFirst()).allSatisfy { $0! < $1! }, "verify → strip modes → owner → swap")
-                // The one-step swap comes first; the two moves are what is left for a volume that cannot swap.
-                let halves = real.components(separatedBy: "맞바꾸기를 못 하는 볼륨")
-                try #require(halves.count == 2)
-                for (half, wanted) in [
-                    (halves[0], ["pinfo=", "[ -k \"$sparent\" ]", "/bin/mkdir -m 700 \"$staging\"", "\"$(/usr/bin/id -u):700\"", "/usr/bin/stat -f %d \"$staging\"",
-                                 "\"$source\" \"$staged\"", "previous_id=", "staged_id=", "Print :CFBundleShortVersionString' \"$destination", "renamex_np",
-                                 "\"$destination\")\" = \"$staged_id\"", "\"$staged\")\" = \"$previous_id\"", "-rf \"$staging\"", "backup-mismatch"]),
-                    (halves[1], ["-h \"$destination\" \"$backup\"", "backup-mismatch", "-h \"$staged\" \"$destination\"", "= \"$staged_id\"",
-                                 "-h \"$backup\" \"$retired\"", "\"$retired\")\" = \"$previous_id\""]),
-                ] {
-                    let body = half.range(of: "pinfo=").map { half[$0.lowerBound...] } ?? half[...]   // after the helper functions
-                    let found = wanted.map { body.range(of: $0)?.lowerBound }
-                    #expect(!found.contains(nil) && zip(found, found.dropFirst()).allSatisfy { $0! < $1! }, "\(found.map { $0 != nil })")
-                }
+                let order = ["pinfo=", "[ -k \"$sparent\" ]", "/bin/mkdir -m 700 \"$staging\"", "\"$(/usr/bin/id -u):700\"",
+                             "/usr/bin/stat -f %d \"$staging\"", "\"$source\" \"$staged\"", "/usr/bin/codesign", "/bin/chmod -R u-s,g-s,go-w",
+                             "/bin/chmod -RN", "/usr/sbin/chown -hR", "previous_id=", "staged_id=",
+                             "Print :CFBundleShortVersionString' \"$destination", "renamex_np", "remaining_id=", "placed_id=",
+                             "swap-failed", "swap-unconfirmed", "-rf \"$staging\"", "backup-mismatch"]
+                let body = real[try #require(real.range(of: "pinfo=")).lowerBound...]
+                let found = order.map { body.range(of: $0)?.lowerBound }
+                #expect(!found.contains(nil) && zip(found, found.dropFirst()).allSatisfy { $0! < $1! }, "verify → strip modes → owner → swap → verify")
+                #expect(!real.contains(#"-h "$destination" "#) && !real.contains(#"-h "$staged" "$destination""#))
                 #expect(!real.contains("-rf \"$backup\""), "the backup in the app folder is never removed directly as root")
             }
         } else {
@@ -301,20 +274,53 @@ import Testing
             case "swap-stuck-full":
                 #expect(status == AdminReplacementScript.Exit.displacedInStaging.rawValue && output.contains("displaced-in-staging"), "\(status) \(output)")
                 #expect(version(script.stagedApp) == "other-app" && version(script.destination) == "new", "kept in staging, not deleted")
-            case "raced-place":
-                #expect(status == AdminReplacementScript.Exit.placeAndRestoreFailed.rawValue)
-                #expect(version(script.backup) == "old" && version(script.destination) == "other", "a raced folder is not overwritten")
-            case "restore", "occupied":
-                #expect(status == AdminReplacementScript.Exit.placeAndRestoreFailed.rawValue)
-                #expect(version(script.backup) == "old" && version(script.stagedApp) == "new" && mode(script.staging) == 0o700)
-                #expect(version(script.destination) == (step == "occupied" ? "other" : nil))
-            case "place":
-                #expect(status == AdminReplacementScript.Exit.placeFailedRestored.rawValue && version(script.destination) == "old")
-                #expect(mode(script.backup) == nil && mode(script.staging) == nil)
+            case "swap-failed", "swap-noop":
+                #expect(status == AdminReplacementScript.Exit.swapFailed.rawValue && output.contains("swap-failed"))
+                #expect(version(script.destination) == "old" && mode(script.backup) == nil && mode(script.staging) == nil)
+            case "swap-changed":
+                #expect(status == AdminReplacementScript.Exit.installedChanged.rawValue && version(script.destination) == "other-app")
+                #expect(mode(script.staging) == nil && mode(script.backup) == nil)
+            case "swap-unconfirmed":
+                #expect(status == AdminReplacementScript.Exit.swapUnconfirmed.rawValue && version(script.destination) == "new")
+                #expect(version(URL(fileURLWithPath: script.stagedApp.path + ".saved")) == "old" && mode(script.backup) == nil)
             default:
                 #expect(version(script.destination) == "old" && mode(script.backup) == nil && mode(script.staging) == nil, "\(step)")
             }
         }
+    }
+
+    /// #57: exercise the production shell with real signed apps. Only the folder owner check uses the test user's uid.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["ONEPERCENT_RECOVERY_DIST"] != nil))
+    nonisolated func notarizedAdminExchange() throws {
+        let dist = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["ONEPERCENT_RECOVERY_DIST"]))
+        let fm = FileManager.default
+        let root = try Fixture.temporaryRoot("admin-notarized")
+        defer { try? fm.removeItem(at: root) }
+        let app = root.appendingPathComponent("OnePercentTestApp.app")
+        try fm.copyItem(at: dist.appendingPathComponent("2.4/OnePercentTestApp.app"), to: app)
+        let team = try #require(BundleTrust.teamIdentifier(at: app))
+        let bundleID = "com.example.OnePercentTestApp"
+        let signature = UpdateDecision.codeRequirement(bundleIdentifier: bundleID, team: team)
+        let trust = UpdateDecision.installRequirement(signature)
+        let old = VerifiedIdentity(bundleID: bundleID, version: "2.4", build: "24")
+        let new = VerifiedIdentity(bundleID: bundleID, version: "2.5", build: "26")
+        let script = AdminReplacementScript(source: dist.appendingPathComponent("2.5/OnePercentTestApp.app"),
+            destination: app, staging: root.appendingPathComponent("stage"), backup: root.appendingPathComponent("backup"),
+            identity: new, requirement: signature, installedValues: ["CFBundleShortVersionString": old.version, "CFBundleVersion": old.build])
+        try #require(try UpdateReplacement.isIntactCopy(at: app, identity: old, requirement: trust))
+        let original = try #require(try fm.attributesOfItem(atPath: app.path)[.systemFileNumber] as? NSNumber)
+        var commands = AdminReplacementScript.Commands(protectedOwner: getuid())
+        commands.swap = ["/usr/bin/false"]
+        let failed = Fixture.tool("/bin/sh", ["-c", script.shellCommand(commands: commands)], in: root)
+        try #require(failed == AdminReplacementScript.Exit.swapFailed.rawValue)
+        #expect(try fm.attributesOfItem(atPath: app.path)[.systemFileNumber] as? NSNumber == original)
+        #expect(try UpdateReplacement.isIntactCopy(at: app, identity: old, requirement: trust))
+        #expect(try fm.contentsOfDirectory(atPath: root.path) == [app.lastPathComponent])
+
+        let retry = script.shellCommand(commands: .init(protectedOwner: getuid()))
+        try #require(Fixture.tool("/bin/sh", ["-c", retry], in: root) == 0)
+        #expect(try UpdateReplacement.isIntactCopy(at: app, identity: new, requirement: trust))
+        #expect(try fm.contentsOfDirectory(atPath: root.path) == [app.lastPathComponent])
     }
 
     @Test func exitCodesBecomeErrors() {
@@ -323,9 +329,8 @@ import Testing
                                             identity: identity, requirement: requirement)
         #expect(script.error(status: 77, message: "") == .copyChanged)
         #expect(script.error(status: 78, message: "") == .stagingUnsafe)
-        #expect(script.error(status: 79, message: "") == .placeFailedRestored)
-        #expect(script.error(status: 80, message: "x") == .replaceRecoveryFailed(reason: "x", backupPath: "/Applications/.TestApp.app.old-1",
-                                                                                  destinationPath: "/Applications/TestApp.app"))
+        #expect(script.error(status: 85, message: "").code == "replaceFailed")
+        #expect(script.error(status: 86, message: "").code == "replaceFailed")
         #expect(script.error(status: 83, message: "").code == "replaceFailed")
         #expect(script.error(status: 1, message: "boom") == .replaceFailed("boom"))
         let recovery = OnePercentError.replaceRecoveryFailed(reason: "r", backupPath: "/tmp/backup.app", destinationPath: "/tmp/original.app")

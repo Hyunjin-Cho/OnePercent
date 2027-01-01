@@ -627,6 +627,13 @@ import Testing
         #expect(script.identity == VerifiedIdentity(bundleID: Fixture.bundleID, version: "1.1", build: "2"))
         #expect(script.requirement == UpdateDecision.codeRequirement(bundleIdentifier: Fixture.bundleID, team: Fixture.team))
 
+        // #57: a failed exchange must not be recorded as installed or trigger a relaunch.
+        h.adminError = script.error(status: Int(AdminReplacementScript.Exit.swapFailed.rawValue), message: "")
+        await updater.installAvailableUpdate()
+        #expect(h.adminScripts.count == 2 && updater.lastError?.code == "replaceFailed")
+        #expect(h.relaunched.isEmpty && updater.installedThisRun == nil && h.store.object(forKey: keys.installedTag) == nil)
+        #expect(Fixture.marker(release.installed) == "old")
+
         let relaunch = harness(release)
         relaunch.relaunchError = OnePercentError.relaunchFailed("test")
         let second = relaunch.make()

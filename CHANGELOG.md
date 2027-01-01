@@ -2,6 +2,11 @@
 
 > **기준일:** 2027-01-01 · Versions are Git tags (SwiftPM reads them directly). Newest first.
 
+## 0.2.6 — 2027-01-01
+
+- Administrator installs now require an atomic exchange. Previously, if the exchange failed, the updater moved the old app aside before installing the new one. An interruption between those moves could leave the installation path empty. The updater now stops on failure and leaves the installed app in place. ([#57](https://github.com/Hyunjin-Cho/OnePercent/issues/57))
+- Administrator installs remain opt-in. Apps that enable them should ship a build linked against 0.2.6 so the new behavior applies to their next update. User-owned installation is unchanged.
+
 ## 0.2.5 — 2027-01-01
 
 - For user-owned updates on volumes supporting directory clones and atomic exchange, keep a temporary copy until launch. On explicit loader format or architecture failures, verify both copies and restore the previous app only if the installation is unchanged. This does not roll back after a successful launch, a later crash, a permission refusal or an administrator install.
