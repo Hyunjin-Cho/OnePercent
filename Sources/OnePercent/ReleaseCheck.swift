@@ -131,6 +131,9 @@ public enum OnePercentReleaseCheck {
                 warnings.append("the app has no readable LSMinimumSystemVersion, so apps with OnePercent before 0.2.3 never refuse this version "
                                 + "on an older macOS — if it needs a newer macOS than the release before it, those Macs install an app that does not open")
             }
+            if containsUserPath(in: verified.app) {
+                warnings.append("the main executable contains a possible macOS home path. Check the debug map and strip it before signing")
+            }
             warnings += minimumSystemWarnings(info: info, app: verified.app)
             return Report(problems: problems, warnings: warnings, bundleVersion: verified.publicVersion, build: verified.identity.build,
                           minimumSystemVersion: minimum, requiredSystemVersions: requiredSystemVersions(info: info, app: verified.app),
@@ -141,6 +144,27 @@ public enum OnePercentReleaseCheck {
         } catch {
             return Report(problems: problems + [text(OnePercentUpdater.describe(error))], warnings: warnings, tag: tag)
         }
+    }
+
+    /// Scan in bounded chunks. Do not print the matched account name or path in build logs.
+    static func containsUserPath(in app: URL) -> Bool {
+        guard let file = ExecutablePart.executable(of: app),
+              (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let handle = try? FileHandle(forReadingFrom: file) else { return false }
+        defer { try? handle.close() }
+        let prefix = Data("/Users/".utf8)
+        var window = Data()
+        while let bytes = try? handle.read(upToCount: 64 * 1024), !bytes.isEmpty {
+            window.append(bytes)
+            var start = window.startIndex
+            while let range = window.range(of: prefix, in: start..<window.endIndex) {
+                let rest = window[range.upperBound...].prefix(256).prefix { $0 >= 32 && $0 != 127 }
+                if let slash = rest.firstIndex(of: 47), slash > rest.startIndex { return true }
+                start = range.upperBound
+            }
+            window = Data(window.suffix(prefix.count + 255))
+        }
+        return false
     }
 
     /// The message and code apps show for `error`.

@@ -37,7 +37,12 @@ struct BundleChecks: Sendable {
     static let live = BundleChecks(
         signedByTeam: { BundleTrust.satisfies($0, requirement: $1) },
         codesignValid: { try ProcessRunner.accepts("/usr/bin/codesign", UpdateDecision.codesignArguments(appPath: $0.path, requirement: $1)) },
-        notarizationAccepted: { try ProcessRunner.accepts("/usr/sbin/spctl", ["-a", "-t", "exec", $0.path]) })
+        notarizationAccepted: { app in
+            // Gatekeeper assesses local policy. Separately require a notarization ticket for the code itself.
+            guard try ProcessRunner.accepts("/usr/sbin/spctl", ["-a", "-t", "exec", app.path]) else { return false }
+            try Task.checkCancellation()
+            return try ProcessRunner.accepts("/usr/bin/codesign", UpdateDecision.codesignArguments(appPath: app.path, requirement: "notarized"))
+        })
 }
 
 /// Signature checks through Security.framework — independent of the `codesign` tool.
@@ -409,7 +414,7 @@ enum UpdateVerifier {
     static func stripQuarantine(at app: URL) {
         let result = ProcessRunner.run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", app.path])
         if result.status != 0 && !result.output.isEmpty && !result.output.contains("No such xattr") {
-            onePercentLog.notice("quarantine strip returned \(result.status): \(result.output, privacy: .public)")
+            onePercentLog.notice("quarantine strip returned \(result.status): \(result.output, privacy: .private)")
         }
     }
 }

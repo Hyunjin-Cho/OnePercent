@@ -16,7 +16,7 @@ extension UserDefaults: OnePercentStore {}
 ///
 /// Security boundary: **this replaces your app with a file from the internet.** So:
 /// - Nothing touches the installed app before every check passes: archive listing and limits, a real folder, the bundle ID,
-///   your Team's Apple-issued signature (Security.framework and `codesign --deep --strict`), notarization (`spctl`),
+///   your Team's Apple-issued signature (Security.framework and `codesign --deep --strict`), notarization (`spctl` and the `notarized` requirement),
 ///   a higher version and build, the exact version that was announced, and that this Mac can open it (its
 ///   `LSMinimumSystemVersion` and processors — #33; a version that cannot run here is not offered again on this Mac).
 /// - The old app is never deleted first. The new one is staged next to it and swapped in one step, or (administrator path)
@@ -135,6 +135,8 @@ public final class OnePercentUpdater {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60 * 60
+        config.urlCredentialStorage = nil
+        config.httpCookieStorage = nil
         config.httpCookieAcceptPolicy = .never
         config.httpShouldSetCookies = false
         return config
@@ -644,6 +646,30 @@ public final class OnePercentUpdater {
         }
     }
 
+    private var signatureRequirement: String {
+        UpdateDecision.codeRequirement(bundleIdentifier: configuration.bundleIdentifier, team: configuration.teamIdentifier)
+    }
+
+    private var installRequirement: String { UpdateDecision.installRequirement(signatureRequirement) }
+
+    /// Retry a temporary launch failure once, never a cancellation or policy refusal.
+    /// Another process may have replaced the app in the meantime. Recheck before retrying.
+    static func openWithRecovery(_ url: URL, requirement: String,
+                                 open: @MainActor (URL) async throws -> Void) async throws {
+        do { try await open(url) } catch {
+            let problem = error as NSError
+            guard problem.domain == NSPOSIXErrorDomain,
+                  [EAGAIN, EBUSY, ETXTBSY].contains(Int32(clamping: problem.code)) else { throw error }
+            try await Task.sleep(for: .milliseconds(500))
+            let valid = await Task.detached(priority: .userInitiated) {
+                BundleTrust.satisfies(url, requirement: requirement)
+            }.value
+            guard valid else { throw error }
+            try Task.checkCancellation()
+            try await open(url)
+        }
+    }
+
     private func performInstall(_ update: AvailableUpdate) async {
         let running = environment.runningBundleURL()
         let readOnly = (try? running.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly ?? false
@@ -691,7 +717,13 @@ public final class OnePercentUpdater {
         await Task.detached(priority: .userInitiated) { try? FileManager.default.removeItem(at: workDir) }.value
         if placedBuild != nil {
             willRelaunch?()
-            do { try await environment.relaunch(target) } catch { failure = error }
+            do {
+                try await Self.openWithRecovery(target, requirement: installRequirement, open: environment.relaunch)
+            } catch let error as OnePercentError {
+                failure = error
+            } catch {
+                failure = OnePercentError.relaunchFailed(error.localizedDescription)
+            }
         }
         guard let failure else { return }
         let described = Self.describe(failure)
@@ -754,7 +786,8 @@ public final class OnePercentUpdater {
 
         phase = .installing
         let configuration = configuration
-        let requirement = UpdateDecision.codeRequirement(bundleIdentifier: configuration.bundleIdentifier, team: configuration.teamIdentifier)
+        // Recheck notarization on the actual staged copy, including after the administrator prompt.
+        let requirement = installRequirement
         switch environment.strategy(target) {
         case .adminPrompt where !configuration.allowsAdministratorInstall:
             throw OnePercentError.administratorInstallDisabled
@@ -776,7 +809,7 @@ public final class OnePercentUpdater {
                 staging: AdminReplacementScript.privateStaging(bundleID: configuration.bundleIdentifier, token: token),
                 backup: target.deletingLastPathComponent()
                     .appendingPathComponent(".\(UpdateReplacement.fittingName(target.lastPathComponent)).old-\(token)"),
-                identity: verified.identity, requirement: requirement)
+                identity: verified.identity, requirement: signatureRequirement)
             script.installedValues = compared.values
             if let notice = try environment.adminReplace(script), !notice.isEmpty {
                 onePercentLog.notice("administrator replacement: \(notice, privacy: .private)")
@@ -913,7 +946,7 @@ extension OnePercentUpdater {
                     config.createsNewApplicationInstance = true
                     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                         NSWorkspace.shared.openApplication(at: url, configuration: config) { _, error in
-                            if let error { continuation.resume(throwing: OnePercentError.relaunchFailed(error.localizedDescription)) }
+                            if let error { continuation.resume(throwing: error) }
                             else { continuation.resume() }
                         }
                     }

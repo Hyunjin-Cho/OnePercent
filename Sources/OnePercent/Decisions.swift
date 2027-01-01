@@ -245,6 +245,11 @@ enum UpdateDecision {
             + " and certificate leaf[subject.OU] = \"\(team)\""
     }
 
+    /// A fresh copy must also have an Apple notarization ticket for its signed code.
+    static func installRequirement(_ signature: String) -> String {
+        signature + " and notarized"
+    }
+
     /// `codesign` arguments for the deep, strict check against ``codeRequirement(bundleIdentifier:team:)``.
     static func codesignArguments(appPath: String, requirement: String) -> [String] {
         ["--verify", "--deep", "--strict", "--all-architectures", "-R=\(requirement)", appPath]

@@ -1,6 +1,14 @@
 # Changelog
 
-> **기준일:** 2026-12-28 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+> **기준일:** 2027-01-01 · Versions are Git tags (SwiftPM reads them directly). Newest first.
+
+## Unreleased — 2027-01-01
+
+- Require a notarization ticket in addition to Gatekeeper acceptance. Verify the ticket again on the staged copy before installation.
+- Refuse credentials in download and redirect URLs. Disable credential and cookie stores, and redact malformed redirect targets and tool output.
+- Retry a temporary busy or resource error when reopening once after checking trust again. A denied launch or a refused quit is not retried.
+- `onepercent-check` warns about possible home paths in the executable without showing the matched path.
+- TestApp strips build paths, omits raw launch arguments and paths from logs, and uses a dedicated Keychain profile. See [manual tests](docs/MANUAL-TEST.md#signing-and-privacy) for the new `--notarize` flag.
 
 ## 0.2.4 — 2026-12-28
 
