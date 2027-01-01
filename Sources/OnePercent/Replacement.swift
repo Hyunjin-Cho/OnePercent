@@ -182,10 +182,8 @@ enum UpdateReplacement {
 /// 2026-11-07·11-13 (하늘키보드 #176·#226): 권한을 얻은 뒤 복사본을 다시 검증하고, root 만 이름을 바꿀 수 있는 자리
 /// (끈적이 비트가 있는 /private/tmp 아래, root 소유 0700)에서 준비한다. 배치는 같은 볼륨의 이름 바꾸기 한 번이고,
 /// 배치 뒤 파일 번호로 검증한 사본인지 확인한다. setuid·setgid·그룹/다른 사용자 쓰기·ACL 을 벗기고 소유자를 옛 번들과 맞춘다.
-/// 2026-12-27 (#57): 새 앱과 옛 앱을 한 번에 맞바꾼다(`renamex_np` 의 RENAME_SWAP). 예전엔 옛 앱을 치우고 새 앱을 놓는 두 번의
-/// 이동이라, 그 사이 전원이 끊기면 앱 자리가 비었다. 맞바꾸기를 못 하는 볼륨에서만 예전 방식을 쓴다 — 그때 백업은 응용 프로그램
-/// 폴더에 두고, 성공 뒤 staging 안으로 옮겨 파일 번호를 확인한 다음 지운다. staging 이 설치 위치와 같은 볼륨이어야 하므로(아래 검사)
-/// 실제로는 언제나 시동 디스크의 APFS 이고, APFS 는 맞바꾸기를 지원한다.
+/// 2027-01-01 (#57): 관리자 설치는 한 번의 맞바꾸기(RENAME_SWAP)만 허용한다. 실패 시 두 번의 이동으로
+/// 대체하면 그 사이에 설치가 중단됐을 때 앱 자리가 비므로 기존 앱을 옮기지 않고 멈춘다.
 /// 2027-01-01: 관리자 계정의 승인·취소와 표준 계정에서 별도 관리자 인증을 거친 교체를 확인했다(docs/MANUAL-TEST.md 2–4).
 struct AdminReplacementScript {
     struct Commands {
@@ -207,8 +205,6 @@ struct AdminReplacementScript {
     enum Exit: Int32 {
         case copyChanged = 77
         case stagingUnsafe = 78
-        case placeFailedRestored = 79
-        case placeAndRestoreFailed = 80
         /// The item moved aside was not the one checked a moment before (a swap during the move). It is at `backup`, unchecked.
         case backupMismatch = 81
         /// The installed app's folder is not protected, or the installed item is not this app.
@@ -217,6 +213,8 @@ struct AdminReplacementScript {
         case installedChanged = 83
         /// Like ``backupMismatch``, but the item could not be moved to `backup` either: it is still at `stagedApp`.
         case displacedInStaging = 84
+        case swapFailed = 85
+        case swapUnconfirmed = 86
     }
 
     let source: URL
@@ -231,8 +229,6 @@ struct AdminReplacementScript {
     var installedValues: [String: String] = [:]
 
     var stagedApp: URL { staging.appendingPathComponent(destination.lastPathComponent) }
-    /// Where the backup is moved before deletion (inside staging).
-    var retiredBackup: URL { staging.appendingPathComponent("previous.app") }
 
     static let privateParent = URL(fileURLWithPath: "/private/tmp")
 
@@ -265,7 +261,6 @@ struct AdminReplacementScript {
         staging=\(Self.shellQuote(staging.path))
         sparent=\(Self.shellQuote(staging.deletingLastPathComponent().path))
         staged=\(Self.shellQuote(stagedApp.path))
-        retired=\(Self.shellQuote(retiredBackup.path))
         backup=\(Self.shellQuote(backup.path))
         info="$staged/Contents/Info.plist"
         created=0
@@ -314,7 +309,7 @@ struct AdminReplacementScript {
         created=1
         [ -d "$staging" ] && [ ! -L "$staging" ] || refuse
         [ "$(/usr/bin/stat -f '%u:%Lp' "$staging")" = "$(/usr/bin/id -u):700" ] || refuse
-        # 마지막 배치가 이름 바꾸기 한 번이어야 원자적이다. 다른 볼륨이면 mv 가 복사로 바뀌므로 거부한다.
+        # 맞바꾸려면 두 폴더가 같은 볼륨에 있어야 한다.
         [ "$(/usr/bin/stat -f %d "$staging")" = "$(/usr/bin/stat -f %d "$parent")" ] || refuse
         if ! \(copy) "$source" "$staged"; then
             cleanup
@@ -336,79 +331,45 @@ struct AdminReplacementScript {
         \(installedChecks)
         # 한 번에 맞바꾼다. 되었는지는 종료 코드가 아니라 파일 번호로 판단한다.
         \(swap) "$staged" "$destination" >/dev/null 2>&1 || :
-        if [ "$(/usr/bin/stat -f '%i:%d' "$staged")" != "$staged_id" ]; then
-            if [ ! -L "$destination" ] && [ "$(/usr/bin/stat -f '%i:%d' "$destination")" = "$staged_id" ] \\
-                && [ ! -L "$staged" ] && [ "$(/usr/bin/stat -f '%i:%d' "$staged")" = "$previous_id" ]; then
-                # 새 앱은 제자리에, 방금 확인한 옛 앱은 staging 안에 있다. 지우기 전에 옛 앱이 이 앱인지 확인하고, 아니면 남긴다.
-                if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$staged/Contents/Info.plist")" = \(Self.shellQuote(identity.bundleID)) ] \\
-                    && \(codesign) --verify --deep --strict --all-architectures \(Self.shellQuote("-R=" + requirement)) "$staged"; then
-                    \(remove) -rf "$staging" || printf '%s\\n' "onepercent: backup-cleanup-failed $staging"
-                elif [ ! -e "$backup" ] && [ ! -L "$backup" ] && \(move) -h "$staged" "$backup"; then
-                    \(remove) -rf "$staging"
-                    printf '%s\\n' "onepercent: backup-cleanup-failed $backup"
-                else
-                    printf '%s\\n' "onepercent: backup-cleanup-failed $staged"
-                fi
-                exit 0
-            fi
-            # 맞바꾸는 순간 그 자리에 다른 항목이 있었다 — 도로 맞바꾸고 멈춘다.
-            \(swap) "$staged" "$destination" >/dev/null 2>&1 || :
-            [ "$(/usr/bin/stat -f '%i:%d' "$staged")" = "$staged_id" ] && changed
-            # 되돌리지도 못했으면, 밀려난 항목을 지우지 않고 백업 자리에 남긴다. 옮기지 못했으면 staging 에 둔 채로 그렇다고 알린다
-            # (2026-12-28 #59: 예전엔 둘 다 "백업은 여기"라고 해서, 없는 자리나 남의 파일을 되돌리라고 안내했다).
-            if [ ! -e "$backup" ] && [ ! -L "$backup" ] && \(move) -h "$staged" "$backup"; then
-                cleanup
-                printf '%s\\n' 'onepercent: backup-mismatch' >&2
-                exit \(Exit.backupMismatch.rawValue)
-            fi
-            printf '%s\\n' 'onepercent: displaced-in-staging' >&2
-            exit \(Exit.displacedInStaging.rawValue)
-        fi
-        # 여기부터는 맞바꾸기를 못 하는 볼륨: 옛 앱을 치우고 새 앱을 놓는다.
-        # mv -h: 대상이 폴더를 가리키는 링크여도 따라 들어가지 않는다 — 폴더를 링크 이름으로 옮기는 것은 실패하고, 옛 앱이 그대로 남는다
-        # (보안 리뷰 P1-1 · 2026-12-27 macOS 27.2.1 실측으로 정정).
-        if ! \(move) -h "$destination" "$backup"; then
+        remaining_id="$(/usr/bin/stat -f '%i:%d' "$staged")" || remaining_id=''
+        placed_id="$(/usr/bin/stat -f '%i:%d' "$destination")" || placed_id=''
+        if [ "$remaining_id" = "$staged_id" ]; then
+            # 복사본이 그대로다. 기존 앱을 백업으로 옮기지 않고 설치를 중단한다.
+            [ "$placed_id" = "$previous_id" ] || changed
             cleanup
-            exit 1
+            printf '%s\\n' 'onepercent: swap-failed' >&2
+            exit \(Exit.swapFailed.rawValue)
         fi
-        # 옮긴 것이 방금 확인한 그 항목인지 — 아니면 더 손대지 않고 멈춘다.
-        if [ -L "$backup" ] || [ "$(/usr/bin/stat -f '%i:%d' "$backup")" != "$previous_id" ]; then
+        # 양쪽 상태가 불확실할 때 다시 맞바꾸거나 삭제하면 다른 앱을 건드릴 수 있다.
+        if [ -z "$remaining_id" ] || [ "$placed_id" != "$staged_id" ] || [ -L "$destination" ] || [ -L "$staged" ]; then
+            printf '%s\\n' 'onepercent: swap-unconfirmed' >&2
+            exit \(Exit.swapUnconfirmed.rawValue)
+        fi
+        if [ "$remaining_id" = "$previous_id" ]; then
+            # 새 앱은 제자리에, 방금 확인한 옛 앱은 staging 안에 있다. 지우기 전에 옛 앱이 이 앱인지 확인하고, 아니면 남긴다.
+            if [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$staged/Contents/Info.plist")" = \(Self.shellQuote(identity.bundleID)) ] \\
+                && \(codesign) --verify --deep --strict --all-architectures \(Self.shellQuote("-R=" + requirement)) "$staged"; then
+                \(remove) -rf "$staging" || printf '%s\\n' "onepercent: backup-cleanup-failed $staging"
+            elif [ ! -e "$backup" ] && [ ! -L "$backup" ] && \(move) -h "$staged" "$backup"; then
+                \(remove) -rf "$staging"
+                printf '%s\\n' "onepercent: backup-cleanup-failed $backup"
+            else
+                printf '%s\\n' "onepercent: backup-cleanup-failed $staged"
+            fi
+            exit 0
+        fi
+        # 맞바꾸는 순간 그 자리에 다른 항목이 있었다 — 도로 맞바꾸고 멈춘다.
+        \(swap) "$staged" "$destination" >/dev/null 2>&1 || :
+        [ "$(/usr/bin/stat -f '%i:%d' "$staged")" = "$staged_id" ] && changed
+        # 되돌리지도 못했으면, 밀려난 항목을 지우지 않고 백업 자리에 남긴다. 옮기지 못했으면 staging 에 둔 채로 그렇다고 알린다
+        # (2026-12-28 #59: 예전엔 둘 다 "백업은 여기"라고 해서, 없는 자리나 남의 파일을 되돌리라고 안내했다).
+        if [ ! -e "$backup" ] && [ ! -L "$backup" ] && \(move) -h "$staged" "$backup"; then
+            cleanup
             printf '%s\\n' 'onepercent: backup-mismatch' >&2
             exit \(Exit.backupMismatch.rawValue)
         fi
-        # 실행 경로가 비어 있을 때만 놓고, 놓은 뒤 그 자리가 검증한 사본인지 파일 번호로 확인한다.
-        if [ ! -e "$destination" ] && [ ! -L "$destination" ] && \(move) -h "$staged" "$destination" \\
-            && [ ! -L "$destination" ] && [ "$(/usr/bin/stat -f '%i:%d' "$destination")" = "$staged_id" ]; then
-            # 새 앱 배치가 끝났으므로 백업 정리 실패는 교체 실패로 치지 않는다.
-            # 지우기 전에 옛 앱인지 확인한다: 파일 번호, 번들 ID, 같은 요구사항의 서명(보안 리뷰 P1-1 고침 5). 아니면 지우지 않고 남긴다.
-            if \(move) -h "$backup" "$retired" && [ ! -L "$retired" ] \\
-                && [ "$(/usr/bin/stat -f '%i:%d' "$retired")" = "$previous_id" ] \\
-                && [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$retired/Contents/Info.plist")" = \(Self.shellQuote(identity.bundleID)) ] \\
-                && \(codesign) --verify --deep --strict --all-architectures \(Self.shellQuote("-R=" + requirement)) "$retired"; then
-                if ! \(remove) -rf "$staging"; then
-                    printf '%s\\n' "onepercent: backup-cleanup-failed $staging"
-                fi
-            else
-                # 백업 자리에 다른 항목이 있었다. 지우지 않고 제자리로 돌려놓는다.
-                if { [ -e "$retired" ] || [ -L "$retired" ]; } && [ ! -e "$backup" ] && [ ! -L "$backup" ]; then
-                    \(move) -h "$retired" "$backup"
-                fi
-                if [ ! -e "$retired" ] && [ ! -L "$retired" ]; then
-                    \(remove) -rf "$staging"
-                fi
-                printf '%s\\n' "onepercent: backup-cleanup-failed $backup"
-            fi
-        else
-            # 다른 항목이 실행 경로에 생겼다면 덮어쓰거나 그 안에 백업을 넣지 않는다.
-            if [ ! -e "$destination" ] && [ ! -L "$destination" ] && \(move) -h "$backup" "$destination"; then
-                cleanup
-                printf '%s\\n' 'onepercent: place-failed-restored' >&2
-                exit \(Exit.placeFailedRestored.rawValue)
-            fi
-            # 복구도 실패하면 백업과 staging 을 모두 남겨 손으로 되돌리는 데 쓴다.
-            printf '%s\\n' 'onepercent: place-and-restore-failed' >&2
-            exit \(Exit.placeAndRestoreFailed.rawValue)
-        fi
+        printf '%s\\n' 'onepercent: displaced-in-staging' >&2
+        exit \(Exit.displacedInStaging.rawValue)
         """
     }
 
@@ -421,10 +382,8 @@ struct AdminReplacementScript {
         switch Exit(rawValue: Int32(clamping: status)) {
         case .copyChanged: .copyChanged
         case .stagingUnsafe: .stagingUnsafe
-        case .placeFailedRestored: .placeFailedRestored
-        // The only case where the script knows that the item at `backup` is the app it had checked.
-        case .placeAndRestoreFailed:
-            .replaceRecoveryFailed(reason: message, backupPath: backup.path, destinationPath: destination.path)
+        case .swapFailed: .replaceFailed("the app could not be exchanged safely. The previous version is still installed.")
+        case .swapUnconfirmed: .replaceFailed("the exchange could not be verified. Check the installed app before retrying.")
         case .backupMismatch: .replaceFailed(displacedItem(at: backup.path))
         case .displacedInStaging: .replaceFailed(displacedItem(at: stagedApp.path) + " Only an administrator can open that folder, and macOS may empty it after a few days.")
         case .destinationUnsafe: .replaceFailed("the app's folder is not protected, or the installed item is not this app")

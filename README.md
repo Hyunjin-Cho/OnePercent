@@ -4,7 +4,7 @@
 
 **한국어** · [English](#english) · [日本語](#japanese) · [简体中文](#chinese-simplified) · [繁體中文](#chinese-traditional)
 
-> **기준일:** 2027-01-01 · 0.2.5 · 관리자 암호가 필요한 설치는 기본으로 꺼져 있습니다.
+> **기준일:** 2027-01-01 · 0.2.6 · 관리자 암호가 필요한 설치는 기본으로 꺼져 있습니다.
 
 GitHub Releases로 배포하는 macOS 앱의 앱 안 업데이트 부품입니다. 사용자가 [설치]를 눌렀을 때만 내려받고, 내 팀의 Developer ID 서명·Apple 공증·번들 ID·버전과 빌드 번호 상승을 모두 통과하고, 이 Mac에서 열 수 있는 버전(최소 macOS·프로세서)일 때만 앱을 바꿉니다.
 
@@ -21,7 +21,7 @@ GitHub Releases로 배포하는 macOS 앱의 앱 안 업데이트 부품입니�
 ## 추가하기
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.5"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.6"))
 ```
 
 0.1.x에서 올린다면 [CHANGELOG](CHANGELOG.md) 0.2.0의 "What apps must change"를 먼저 보세요 — 오류 종류가 두 개(`requiresNewerSystem`·`unsupportedProcessor`) 늘었고, 화면 오류 문장 끝에 코드가 붙습니다.
@@ -72,7 +72,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
 
 ## 알아 둘 것
 
-- 사용자가 쓸 수 없는 위치의 앱은 기본으로 앱 안에서 설치하지 않고 릴리스 페이지로 안내합니다(`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)).
+- 사용자가 쓸 수 없는 위치의 앱은 기본으로 앱 안에서 설치하지 않고 릴리스 페이지로 안내합니다(`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)). 이 옵션을 켜도 두 앱을 한 번에 맞바꿀 수 없으면 기존 앱을 옮기지 않고 설치를 중단합니다.
 - GitHub로 HTTPS `GET`만 보냅니다. 헤더는 `Accept`·`User-Agent`·고정 `Accept-Language: en`이고, 쿠키·디스크 캐시는 쓰지 않습니다. 리디렉션은 `github.com`·`api.github.com`·`*.githubusercontent.com`(`allowedHosts`)으로만 따라갑니다.
 - 화면에 나오는 오류 문장 끝 괄호 안의 코드(예: `(rateLimited)`, `(verificationFailed: notarizationRejected)`)는 모든 언어에서 같습니다 — 사용자의 화면 캡처로 원인을 찾을 때 씁니다.
 - 문구 묶음 `OnePercent_OnePercent.bundle`은 앱 안에서만 — `Contents/Resources`, 앱 맨 위 폴더(`<앱>.app/`), 실행 파일 옆 — 찾습니다. Xcode 앱 타깃은 알아서 넣고, `.app`을 직접 묶을 때는 `Contents/Resources`에 넣으면 됩니다. 어디에도 없으면 영어로 보여 줍니다(0.1.x는 이때 앱이 꺼졌습니다).
@@ -87,7 +87,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · **English** · [日本語](#japanese) · [简体中文](#chinese-simplified) · [繁體中文](#chinese-traditional)
 
-> **As of:** 2027-01-01 · 0.2.5 · Installs that need an administrator password are off by default.
+> **As of:** 2027-01-01 · 0.2.6 · Installs that need an administrator password are off by default.
 
 A small in-app updater for macOS apps that ship through GitHub Releases. It downloads only when the user presses Install, and replaces the app only if the download passes every check — your Team's Developer ID signature, Apple notarization, bundle ID, a higher version and build number — and can open on this Mac (minimum macOS, processor).
 
@@ -104,7 +104,7 @@ A small in-app updater for macOS apps that ship through GitHub Releases. It down
 ## Add it
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.5"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.6"))
 ```
 
 Coming from 0.1.x? Read "What apps must change" under 0.2.0 in the [CHANGELOG](CHANGELOG.md) first — there are two new errors (`requiresNewerSystem`, `unsupportedProcessor`), and shown errors end with a code.
@@ -155,7 +155,7 @@ Updates are judged by the **old version** already on users' Macs. Break one of t
 
 ## Good to know
 
-- An app in a place the user cannot write is not installed in-app by default; the user is pointed to the release page (`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)).
+- An app in a place the user cannot write is not installed in-app by default; the user is pointed to the release page (`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)). When enabled, administrator installs require an atomic exchange. If it fails, the updater leaves the installed app in place.
 - Only HTTPS `GET` requests to GitHub. Headers: `Accept`, `User-Agent`, fixed `Accept-Language: en`. No cookies, no disk cache. Redirects are followed only to `github.com`, `api.github.com` and `*.githubusercontent.com` (`allowedHosts`).
 - The code in brackets at the end of a shown error (for example `(rateLimited)`, `(verificationFailed: notarizationRejected)`) is the same in every language — read it off a user's screenshot.
 - The text bundle `OnePercent_OnePercent.bundle` is looked for inside the app only — `Contents/Resources`, the app's top folder (`<YourApp>.app/`), next to the executable. Xcode app targets put it there for you; if you put the `.app` together yourself, copy it into `Contents/Resources`. If it is nowhere, the text is English (0.1.x crashed instead).
@@ -170,7 +170,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · [English](#english) · **日本語** · [简体中文](#chinese-simplified) · [繁體中文](#chinese-traditional)
 
-> **基準日：** 2027-01-01 · 0.2.5 · 管理者パスワードが必要なインストールは、既定でオフです。
+> **基準日：** 2027-01-01 · 0.2.6 · 管理者パスワードが必要なインストールは、既定でオフです。
 
 GitHub Releases で配布する macOS アプリのための、小さなアプリ内アップデート部品です。ユーザーが［インストール］を押したときだけダウンロードし、あなたのチームの Developer ID 署名・Apple 公証・バンドル ID・バージョンとビルド番号の上昇をすべて通過し、この Mac で開けるバージョン（最小 macOS・プロセッサ）の場合にだけアプリを置き換えます。
 
@@ -187,7 +187,7 @@ GitHub Releases で配布する macOS アプリのための、小さなアプリ
 ## 追加する
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.5"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.6"))
 ```
 
 0.1.x から上げる場合は、まず [CHANGELOG](CHANGELOG.md) の 0.2.0「What apps must change」を読んでください — エラーの種類が 2 つ（`requiresNewerSystem`・`unsupportedProcessor`）増え、表示されるエラー文の末尾にコードが付きます。
@@ -238,7 +238,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
 
 ## 知っておくこと
 
-- ユーザーが書き込めない場所のアプリは、既定ではアプリ内でインストールせず、リリースページへ案内します（`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)）。
+- ユーザーが書き込めない場所のアプリは、既定ではアプリ内でインストールせず、リリースページへ案内します（`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)）。 この設定を有効にしても、アプリを一度に入れ替えられない場合は、既存のアプリを移動せずにインストールを中止します。
 - GitHub への HTTPS `GET` のみ送ります。ヘッダーは `Accept`・`User-Agent`・固定の `Accept-Language: en` で、Cookie・ディスクキャッシュは使いません。リダイレクトは `github.com`・`api.github.com`・`*.githubusercontent.com`（`allowedHosts`）にだけ従います。
 - 表示されるエラー文の末尾の括弧内のコード（例：`(rateLimited)`、`(verificationFailed: notarizationRejected)`）は、すべての言語で同じです — ユーザーのスクリーンショットから原因を探すときに使います。
 - 文言バンドル `OnePercent_OnePercent.bundle` はアプリの中だけで探します — `Contents/Resources`、アプリの最上位フォルダ（`<アプリ>.app/`）、実行ファイルの隣。Xcode のアプリターゲットは自動で入れます。`.app` を自分で組み立てる場合は `Contents/Resources` に入れてください。どこにもなければ英語で表示します（0.1.x ではアプリが終了していました）。
@@ -253,7 +253,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · [English](#english) · [日本語](#japanese) · **简体中文** · [繁體中文](#chinese-traditional)
 
-> **基准日：** 2027-01-01 · 0.2.5 · 需要管理员密码的安装默认关闭。
+> **基准日：** 2027-01-01 · 0.2.6 · 需要管理员密码的安装默认关闭。
 
 为通过 GitHub Releases 分发的 macOS 应用准备的小型应用内更新组件。只有用户点击［安装］时才会下载，并且只有通过你团队的 Developer ID 签名、Apple 公证、Bundle ID、版本号与构建号提升的全部检查，而且能在这台 Mac 上打开（最低 macOS、处理器）时，才会替换应用。
 
@@ -270,7 +270,7 @@ MIT — [LICENSE](LICENSE)
 ## 添加
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.5"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.6"))
 ```
 
 从 0.1.x 升级时，请先阅读 [CHANGELOG](CHANGELOG.md) 中 0.2.0 的“What apps must change” — 新增了两种错误（`requiresNewerSystem`、`unsupportedProcessor`），显示的错误句末尾会带上代码。
@@ -321,7 +321,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
 
 ## 注意事项
 
-- 用户无法写入位置的应用，默认不在应用内安装，而是引导用户到发布页面（`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)）。
+- 用户无法写入位置的应用，默认不在应用内安装，而是引导用户到发布页面（`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)）。 即使启用此选项，如果无法一次性交换新旧应用，更新程序也会停止安装，保留原位置的应用。
 - 只向 GitHub 发送 HTTPS `GET` 请求。请求头为 `Accept`、`User-Agent` 和固定的 `Accept-Language: en`，不使用 Cookie 和磁盘缓存。重定向只跟随到 `github.com`、`api.github.com` 和 `*.githubusercontent.com`（`allowedHosts`）。
 - 显示的错误句末尾括号里的代码（例如 `(rateLimited)`、`(verificationFailed: notarizationRejected)`）在所有语言中都相同 — 可以从用户的截图中查找原因。
 - 文字资源包 `OnePercent_OnePercent.bundle` 只在应用内部查找 — `Contents/Resources`、应用的顶层文件夹（`<应用>.app/`）、可执行文件旁边。Xcode 应用目标会自动放入；自己组装 `.app` 时，请放进 `Contents/Resources`。哪里都找不到时显示英文（0.1.x 在这时会崩溃）。
@@ -336,7 +336,7 @@ MIT — [LICENSE](LICENSE)
 
 [한국어](#korean) · [English](#english) · [日本語](#japanese) · [简体中文](#chinese-simplified) · **繁體中文**
 
-> **基準日：** 2027-01-01 · 0.2.5 · 需要管理者密碼的安裝預設關閉。
+> **基準日：** 2027-01-01 · 0.2.6 · 需要管理者密碼的安裝預設關閉。
 
 為透過 GitHub Releases 發佈的 macOS App 準備的小型 App 內更新元件。只有使用者按下［安裝］時才會下載，並且只有通過你團隊的 Developer ID 簽章、Apple 公證、Bundle ID、版本號與建置號提升的全部檢查，而且能在這台 Mac 上開啟（最低 macOS、處理器）時，才會取代 App。
 
@@ -353,7 +353,7 @@ MIT — [LICENSE](LICENSE)
 ## 加入
 
 ```swift
-.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.5"))
+.package(url: "https://github.com/Hyunjin-Cho/OnePercent.git", .upToNextMinor(from: "0.2.6"))
 ```
 
 從 0.1.x 升級時，請先閱讀 [CHANGELOG](CHANGELOG.md) 中 0.2.0 的「What apps must change」 — 新增了兩種錯誤（`requiresNewerSystem`、`unsupportedProcessor`），顯示的錯誤句末尾會帶上代碼。
@@ -404,7 +404,7 @@ swift run --package-path /path/to/OnePercent onepercent-check \
 
 ## 注意事項
 
-- 使用者無法寫入位置的 App，預設不在 App 內安裝，而是引導使用者到發佈頁面（`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)）。
+- 使用者無法寫入位置的 App，預設不在 App 內安裝，而是引導使用者到發佈頁面（`allowsAdministratorInstall` — [docs/MANUAL-TEST.md](docs/MANUAL-TEST.md)）。 即使啟用此選項，如果無法一次交換新舊 App，更新程式也會停止安裝，保留原位置的 App。
 - 只向 GitHub 傳送 HTTPS `GET` 請求。標頭為 `Accept`、`User-Agent` 和固定的 `Accept-Language: en`，不使用 Cookie 與磁碟快取。重新導向只會跟隨到 `github.com`、`api.github.com` 和 `*.githubusercontent.com`（`allowedHosts`）。
 - 顯示的錯誤句末尾括號裡的代碼（例如 `(rateLimited)`、`(verificationFailed: notarizationRejected)`）在所有語言中都相同 — 可以從使用者的截圖中找出原因。
 - 文字資源包 `OnePercent_OnePercent.bundle` 只在 App 內部尋找 — `Contents/Resources`、App 的最上層資料夾（`<App>.app/`）、執行檔旁邊。Xcode App 目標會自動放入；自己組裝 `.app` 時，請放進 `Contents/Resources`。哪裡都找不到時顯示英文（0.1.x 在這時會當掉）。
